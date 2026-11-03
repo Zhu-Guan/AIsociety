@@ -16,7 +16,8 @@ python run.py
 
 打开浏览器访问 **http://127.0.0.1:8000** 即可看到仪表盘。
 
-> 默认是 **Mock 模式**：不调用任何外部 API，用规则模拟 16 个角色，离线即可完整运行与演示。
+> 默认 **自动模式**：没配 Key 的角色走离线 Mock（不调用任何外部 API，离线即可完整运行与演示），
+> 配了 Key 的角色自动走真实模型——无需再手动开关 Mock。
 
 ## 控制台操作（仪表盘右上角）
 
@@ -30,7 +31,12 @@ python run.py
 ## 接入真实多阵营大模型
 
 系统已内置 **OpenAI 兼容接口适配器**（GPT / DeepSeek / Kimi / Qwen / Gemini 等通用）。
-只需设置对应 API Key，并关闭 Mock：
+两种接法，可混用：
+
+**① 角色级（推荐）**：左侧点开角色 →「🔑 角色 API 接入」填 **模型 / Base URL / API Key**
+（例如 DeepSeek：`deepseek-chat` + `https://api.deepseek.com`）。保存即刻生效，且重置世界不会丢。
+
+**② 阵营级**：仪表盘右上角 ⚙ 设置里按阵营填 Key，或写在环境变量里：
 
 ```bash
 export OPENAI_API_KEY=sk-xxx
@@ -38,11 +44,23 @@ export DEEPSEEK_API_KEY=sk-xxx
 export KIMI_API_KEY=sk-xxx
 export QWEN_API_KEY=sk-xxx
 # ... 需要哪个阵营就填哪个
-export WORLD_FORCE_MOCK=0      # 0 = 使用真实模型（缺 Key 的阵营自动回退 Mock）
+export WORLD_FORCE_MOCK=0      # 0 = 允许调用真实模型（缺 Key 的角色自动回退 Mock）
 python run.py
 ```
 
-没填 Key 的阵营会自动回退到 Mock，所以你也可以只接其中几个模型做混合实验。
+没填 Key 的角色会自动回退到 Mock，所以你可以只接其中几个模型做混合实验。
+
+### 填了 Key 却没看到调用？按这三步查
+
+1. **⚙ 设置 → 🔍 谁真的在调用 API**：这里会列出每个角色实际走的是真实模型还是 Mock，
+   以及降级原因（`全局强制 Mock` / `未配置 Key` / `调用失败已降级` / `未安装 openai 包`），
+   失败时还会显示原始异常（如 401、超时、base_url 写错）。
+   也可以直接看接口：`curl http://127.0.0.1:8000/api/llm/status`。
+2. **确认跑服务的是装了 `openai` 的那个 Python**。本项目虚拟环境在 `Aisocial/`，
+   用它启动：`Aisocial/Scripts/python.exe -m uvicorn app.main:app --port 8000`
+   （用系统自带的 python 启动会因缺少 SDK 而只能走 Mock）。
+3. **确认「强制使用 Mock」未被勾选**。勾选后所有 Key 都会被忽略（旧版本默认就是勾上的，
+   现在默认关闭，且保存角色 Key 时会自动关闭它）。
 
 ## 核心设计（满足你的要求）
 

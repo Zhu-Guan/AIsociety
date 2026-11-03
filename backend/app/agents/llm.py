@@ -8,11 +8,62 @@
 """
 import asyncio
 import json
+import logging
 import os
 import random
 import re
+import time
 from dataclasses import dataclass
 from typing import Dict, List
+
+log = logging.getLogger("world.llm")
+
+
+# 每个角色最近一次决策的**运行态**（不是持久数据，仅用于排查「为什么不调用 API」）：
+#   mode: "live" 真实接口 / "mock" 离线占位
+#   reason: 走 mock 的原因（force_mock / no_api_key / call_failed）
+#   error: 真实接口的异常摘要（成功时为 None）
+#   calls/fallbacks: 累计调用与降级次数
+RUNTIME: Dict[str, dict] = {}
+
+
+def note_runtime(name: str, **kw) -> None:
+    st = RUNTIME.setdefault(name, {"calls": 0, "fallbacks": 0})
+    st.update(kw)
+    st["ts"] = time.time()
+
+
+def runtime_status() -> dict:
+    return {k: dict(v) for k, v in RUNTIME.items()}
+
+
+def _key_for(character) -> str:
+    """该角色最终会用的 Key：优先角色自带，其次阵营环境变量。"""
+    key = (getattr(character, "api_key", "") or "").strip()
+    if key:
+        return key
+    camp = CAMPS.get(getattr(character, "camp", ""), {})
+    return os.environ.get(camp.get("key_env", "") or "", "").strip()
+
+
+def sdk_available() -> bool:
+    """运行环境是否装了 openai SDK——没装的话真实模式无法工作。"""
+    try:
+        import openai  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def any_live_available(session) -> bool:
+    """当前是否有任何角色能真正走真实 LLM（受强制 Mock 开关约束）。"""
+    if is_force_mock():
+        return False
+    try:
+        chars = session.query(Character).all()
+    except Exception:
+        return False
+    return any(_key_for(c) for c in chars)
 
 from ..config import (
     AP_PER_TURN, BACKPACK_SLOTS, CAMPS, DAILY_STOCK, JOB_AP_PER_DAY,
@@ -164,6 +215,7 @@ class OpenAICompatClient:
 
     def __init__(self, model: str, base_url: str, api_key: str) -> None:
         self.model = model
+        self.base_url = base_url
         from openai import AsyncOpenAI
         self.client = AsyncOpenAI(base_url=base_url, api_key=api_key)
 
@@ -216,6 +268,7 @@ class OpenAICompatClient:
             f"与完整规则(rules)见 user 消息中的 JSON。"
         )
         user = "当前可观察到的世界状态（JSON）：\n" + json.dumps(observation, ensure_ascii=False)
+        t0 = time.time()
         try:
             resp = await self.client.chat.completions.create(
                 model=self.model,
@@ -234,8 +287,29 @@ class OpenAICompatClient:
                 except json.JSONDecodeError:
                     args = {}
                 actions.append({"name": tc.function.name, "args": args})
+            st = RUNTIME.get(character.name) or {"calls": 0, "fallbacks": 0}
+            note_runtime(character.name, mode="live", reason="", error=None,
+                         model=self.model, base_url=self.base_url,
+                         calls=int(st.get("calls", 0)) + 1,
+                         fallbacks=int(st.get("fallbacks", 0)),
+                         latency=round(time.time() - t0, 2),
+                         actions=len(actions))
             return Decision(text=text, actions=actions)
-        except Exception:  # 真实接口失败则降级为离线占位行为
+        except Exception as ex:  # 真实接口失败则降级为离线占位行为
+            # 关键：以前这里完全静默，导致「填了 Key 却像没调用」无从排查。
+            # 现在把原因记进 RUNTIME 并打到服务日志。
+            brief = f"{type(ex).__name__}: {ex}"
+            brief = brief[:300]
+            st = RUNTIME.get(character.name) or {"calls": 0, "fallbacks": 0}
+            note_runtime(character.name, mode="mock", reason="call_failed", error=brief,
+                         model=self.model, base_url=self.base_url,
+                         calls=int(st.get("calls", 0)),
+                         fallbacks=int(st.get("fallbacks", 0)) + 1,
+                         latency=round(time.time() - t0, 2))
+            log.warning("[LLM] %s 调用失败（%s @ %s），已降级 Mock：%s",
+                        character.name, self.model, self.base_url, brief)
+            print(f"[LLM] {character.name} 调用失败（{self.model} @ {self.base_url}）"
+                  f"，已降级 Mock：{brief}", flush=True)
             mock = MockLLM()
             return await mock.decide(character, observation, tools)
 
@@ -250,6 +324,8 @@ class LLMFactory:
 
     def get(self, character: Character):
         if is_force_mock():
+            note_runtime(character.name, mode="mock", reason="force_mock",
+                         error=None, model=character.model)
             return MockLLM()
         camp_info = CAMPS.get(character.camp, {})
         # 优先使用角色自带配置（前端角色详情里可填写），缺省回退到阵营默认 / 环境变量
@@ -262,10 +338,22 @@ class LLMFactory:
         model = ((character.model or "").strip()
                  or camp_info.get("model", ""))
         if not key:
+            note_runtime(character.name, mode="mock", reason="no_api_key",
+                         error=None, model=model, base_url=base_url)
             return MockLLM()
         cache_key = ("char:" + character.name) if custom else ("camp:" + character.camp)
         if cache_key not in self._cache:
-            self._cache[cache_key] = OpenAICompatClient(
-                model=model, base_url=base_url, api_key=key,
-            )
+            try:
+                self._cache[cache_key] = OpenAICompatClient(
+                    model=model, base_url=base_url, api_key=key,
+                )
+            except ImportError as ex:
+                # 运行环境没装 openai SDK：明确记录原因并降级，避免整回合直接崩掉
+                note_runtime(character.name, mode="mock", reason="sdk_missing",
+                             error=f"未安装 openai 包（{ex}），请 pip install openai",
+                             model=model, base_url=base_url)
+                log.error("[LLM] 缺少 openai SDK，%s 降级 Mock：%s", character.name, ex)
+                print(f"[LLM] 缺少 openai SDK，{character.name} 降级 Mock。"
+                      f"请执行：pip install openai", flush=True)
+                return MockLLM()
         return self._cache[cache_key]

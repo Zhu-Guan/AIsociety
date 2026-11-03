@@ -223,6 +223,9 @@
     border:1px solid var(--line);border-radius:6px;color:var(--text);padding:5px 8px;font-size:12px;}
   .cfg-row .ok{color:var(--good);font-size:11px;}
   .cfg-row .no{color:var(--warn);font-size:11px;}
+  #llmStatusBox{font-size:11px;color:var(--muted);line-height:1.75;max-height:220px;overflow:auto;}
+  #llmStatusBox .ok{color:var(--good);}
+  #llmStatusBox .no{color:var(--warn);}
   .cfg-switch{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);
     border-radius:8px;padding:9px 11px;margin-bottom:10px;font-size:12px;}
   .form-row{display:flex;flex-direction:column;gap:4px;margin-bottom:9px;font-size:11px;color:var(--muted);}
@@ -501,7 +504,9 @@ async function saveCharApi(name){
       state.detail.api_key_set = r.api_key_set;
     }
     renderDrawer();
-    alert("已保存 " + name + " 的 API 配置" + (r.api_key_set ? "（Key 已设置）" : "（未设置 Key，将用阵营默认）"));
+    const extra = r.auto_live ? "\n\n已自动关闭「强制 Mock」开关，下一回合起由真实模型决策。"
+                : (r.force_mock && r.api_key_set ? "\n\n注意：全局「强制 Mock」仍处于开启状态，Key 不会被调用！\n请到右上角 ⚙ 设置里取消勾选。" : "");
+    alert("已保存 " + name + " 的 API 配置" + (r.api_key_set ? "（Key 已设置）" : "（未设置 Key，将用阵营默认）") + extra);
   } catch(e){ alert("保存失败：" + e.message); }
 }
 async function clearCharApi(name){
@@ -1260,14 +1265,48 @@ function renderConfig(){
     <div class="cfg-note">
       <b>在哪里填 API？</b> 就在下面按阵营填 Key，点「💾 保存并生效」。
       配置会写入 <b>${esc(c.env_file)}</b>，并立即对运行中的世界生效（无需重启）；重启后依然有效。<br>
-      也可以手动编辑 backend/.env，或在启动服务的终端里设置同名系统环境变量。<br>
-      <b>关键一步：</b>必须取消下方「强制使用 Mock」的勾选，真实模型才会被调用；否则一律走离线随机占位。
-      关闭 Mock 且填好 Key 后，头部「决策」会变成 <b>真实 LLM 自主</b>；留空的阵营自动回退到 Mock。<br>
-      Key 只保存在本机，界面不会回显完整密钥。
+      也可以只给某个角色单独配：左侧点开角色 →「🔑 角色 API 接入」填 <b>模型 / Base URL / Key</b>（更推荐，可混用不同服务商）。<br>
+      <b>本轮已改：</b>「强制 Mock」默认<b>关闭</b>；只要你填了 Key（角色级或阵营级），就会真的去调用 API。
+      保存角色 Key 时会自动关闭这个开关，不会再出现「填了却没调用」。<br>
+      没填 Key 的角色自动回退到离线随机占位；Key 只存本机，界面不回显。
     </div>
     <label class="cfg-switch"><input type="checkbox" id="cfg_mock" ${c.force_mock ? 'checked' : ''}>
-      强制使用 Mock 随机占位（取消勾选 = 启用真实 LLM 自主决策）</label>
-    ${rows}`;
+      强制使用 Mock 随机占位（勾选后<b>忽略所有 Key</b>，一律不调用 API）</label>
+    ${rows}
+    <div class="cfg-note" style="margin-top:14px">
+      <b>🔍 谁真的在调用 API？</b>（点击刷新可看每个角色实际走的是真实模型还是 Mock，失败会显示原因）
+      <div id="llmStatusBox" class="cm" style="margin-top:8px">读取中…</div>
+      <div style="margin-top:8px"><button onclick="loadLlmStatus()">🔄 刷新运行状态</button></div>
+    </div>`;
+  loadLlmStatus();
+}
+
+async function loadLlmStatus(){
+  const box = document.getElementById("llmStatusBox");
+  if (!box) return;
+  try {
+    const r = await fetchJSON("/api/llm/status");
+    const reasonTxt = {force_mock:"全局强制 Mock", no_api_key:"未配置 Key",
+                       call_failed:"调用失败已降级", sdk_missing:"未安装 openai 包"};
+    const liveN = r.characters.filter(x => x.effective === "live").length;
+    const head = `<div style="margin-bottom:6px">
+      <span class="${liveN ? 'ok' : 'no'}">${liveN}/${r.characters.length} 个角色使用真实 LLM</span>
+      ${r.force_mock ? ' · <span class="no">⚠ 全局强制 Mock 开启中</span>' : ''}
+      ${r.sdk_ok === false ? '<div class="no">⚠ 当前 Python 环境未安装 openai 包，真实调用会失败：请执行 pip install openai</div>' : ''}</div>`;
+    const list = r.characters.map(x => {
+      const l = x.last || {};
+      const ok = x.effective === "live" && l.mode === "live";
+      const tag = l.mode
+        ? (l.mode === "live" ? `<span class="ok">✅ 已调用 ${l.latency ?? "?"}s</span>`
+                             : `<span class="no">⛔ Mock（${esc(reasonTxt[l.reason] || l.reason || "未调用")}）</span>`)
+        : `<span class="no">尚未决策</span>`;
+      const err = l.error ? `<div style="color:var(--bad);font-size:11px">↳ ${esc(l.error)}</div>` : "";
+      return `<div style="padding:3px 0;border-top:1px dashed var(--line)">
+        <b>${esc(x.name)}</b> · ${esc(x.model)} · ${esc(x.base_url)}
+        · Key:${x.key_set ? esc(x.key_source) : "无"} · ${tag}${err}</div>`;
+    }).join("");
+    box.innerHTML = head + list;
+  } catch(e){ box.innerHTML = '<span class="no">读取失败：' + esc(e.message) + '</span>'; }
 }
 async function saveConfig(){
   const c = state.config;

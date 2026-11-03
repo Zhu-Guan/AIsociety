@@ -29,6 +29,7 @@ from ..db import (
 )
 from .actions import (execute_actions, process_jobs, settle_gather, settle_market,
                       settle_pure_duels)
+from ..agents.llm import any_live_available
 from ..agents.tools import (TOOL_SPECS, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL,
                             T_FORAGE, T_START_JOB, T_PROPOSE, T_TRANSFER, T_REMEMBER,
                             T_ANNOUNCE, T_SEND, T_EAT, T_USE_MEDICINE)
@@ -76,6 +77,19 @@ class WorldEngine:
             self.session.commit()
 
     def reset(self) -> None:
+        # 重置前先保留每个角色的「模型 / Base URL / API Key」。
+        # 这些是用户手填的接入配置，不是对局数据；早期版本重置会连 characters 表一起清空，
+        # 导致「配好的 Key 莫名其妙消失」，所以这里必须做一次快照再还原。
+        keep: dict = {}
+        try:
+            for c in self.session.query(Character).all():
+                keep[c.name] = {
+                    "model": c.model or "",
+                    "base_url": c.api_base_url or "",
+                    "api_key": c.api_key or "",
+                }
+        except Exception:
+            keep = {}
         for tbl in reversed(Base.metadata.sorted_tables):
             self.session.execute(tbl.delete())
         self.session.commit()
@@ -84,6 +98,20 @@ class WorldEngine:
         self.market_status = None
         self.job_report = []
         self.initialize()
+        if keep:
+            for c in self.session.query(Character).all():
+                k = keep.get(c.name)
+                if not k:
+                    continue
+                if k["model"]:
+                    c.model = k["model"]
+                c.api_base_url = k["base_url"]
+                c.api_key = k["api_key"]
+            self.session.commit()
+            try:
+                self.agent.factory.reset_cache()
+            except Exception:
+                pass
 
     # ---------- 观察构造（信息隔离核心）----------
     def _build_observation(self, character: Character, round_no: int) -> dict:
@@ -234,6 +262,9 @@ class WorldEngine:
                            "job_report": self.job_report})
 
         # 2) 角色决策（并发调用 LLM / Mock），再顺序落地
+        # 先让本 session 丢弃对象缓存：API Key / 模型可能刚在另一个 session（配置面板）
+        # 里改过，不 expire 的话长连接 session 会一直用内存里的旧值，表现为「改了却不生效」。
+        self.session.expire_all()
         agents = self.session.query(Character).filter_by(alive=True).all()
         decisions = await asyncio.gather(*[self._turn(c, r) for c in agents])
         all_intents: list = []
@@ -455,7 +486,7 @@ class WorldEngine:
             "jobs": [dict(j) for j in load_jobs(self.session)], "job_ap_per_day": JOB_AP_PER_DAY,
             "job_report": self.job_report,
             "market_status": self.market_status,
-            "llm_mode": "mock" if is_force_mock() else "live",
+            "llm_mode": "live" if any_live_available(self.session) else "mock",
             "characters": characters, "messages": messages, "events": events,
         }
         await bus.publish(payload)
@@ -517,7 +548,7 @@ class WorldEngine:
             "jobs": [dict(j) for j in load_jobs(self.session)], "job_ap_per_day": JOB_AP_PER_DAY,
             "job_report": self.job_report,
             "market_status": self.market_status,
-            "llm_mode": "mock" if is_force_mock() else "live",
+            "llm_mode": "live" if any_live_available(self.session) else "mock",
             "alive_count": sum(1 for c in chars if c.alive),
             "total_chars": len(chars),
             "characters": [self._char_payload(c, full=True) for c in chars],

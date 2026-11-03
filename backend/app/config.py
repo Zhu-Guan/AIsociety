@@ -127,14 +127,18 @@ MAP_LANDMARKS = [
 ]
 
 # ---- 决策模式 ----
-# 默认走离线 Mock（不预设任何决策路线，只随机生成合法动作）；
-# 设为 0 且填好各阵营 API Key 后，所有决策完全由真实 LLM 自主产生。
-FORCE_MOCK = os.environ.get("WORLD_FORCE_MOCK", "1") == "1"
+# 默认 **不** 强制 Mock：只要某个角色（或它所属阵营）配了可用 API Key，就走真实 LLM；
+# 没有 Key 的角色自动回退到离线 Mock（不预设任何决策路线，只随机生成合法动作）。
+# 只有显式设置 WORLD_FORCE_MOCK=1 时才强制全部走 Mock——用于纯离线演示/省额度。
+FORCE_MOCK = os.environ.get("WORLD_FORCE_MOCK", "0") == "1"
 
 
 def is_force_mock() -> bool:
-    """动态读取 Mock 开关——配置面板保存后可立即生效，无需重启。"""
-    return os.environ.get("WORLD_FORCE_MOCK", "1") == "1"
+    """动态读取 Mock 开关——配置面板保存后可立即生效，无需重启。
+
+    注意：默认 False。早期版本默认 True 会造成「填了 API Key 却永远不调用」的错觉。
+    """
+    return os.environ.get("WORLD_FORCE_MOCK", "0") == "1"
 
 # ---- 阵营与模型映射（可插拔：填 Key 即接真实模型，否则走 Mock）----
 CAMPS: Dict[str, Dict] = {

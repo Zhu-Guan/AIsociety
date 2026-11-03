@@ -249,16 +249,71 @@ def register_routes(app: FastAPI) -> None:
             elif str(data.get("api_key") or "").strip():
                 c.api_key = str(data.get("api_key")).strip()[:400]
             s.commit()
+            saved_key = bool((c.api_key or "").strip())
             out = {"name": name, "model": c.model,
                    "api_base_url": c.api_base_url or "",
-                   "api_key_set": bool((c.api_key or "").strip())}
+                   "api_key_set": saved_key}
         finally:
             s.close()
+        # 填了 Key 就代表「我要用真实模型」——自动解除全局强制 Mock，
+        # 否则 Key 写进库里也永远不会被调用（这就是之前最坑的地方）。
+        auto_live = False
+        if saved_key:
+            from .config import is_force_mock as _ffm
+            if _ffm():
+                os.environ["WORLD_FORCE_MOCK"] = "0"
+                try:
+                    _write_env({"WORLD_FORCE_MOCK": "0"})
+                except OSError:
+                    pass
+                auto_live = True
         try:
-            eng().agent.factory.reset_cache()
+            e = eng()
+            # 让长连接 session 立即丢弃旧对象缓存，否则本回合仍在用旧的空 Key
+            e.session.expire_all()
+            e.agent.factory.reset_cache()
         except Exception:
             pass
-        return {"ok": True, **out}
+        from .config import is_force_mock
+        return {"ok": True, **out,
+                "force_mock": is_force_mock(),
+                "auto_live": auto_live,
+                "note": ("已自动关闭「强制 Mock」，下一回合起由真实模型决策"
+                         if auto_live else "")}
+
+    @app.get("/api/llm/status")
+    async def llm_status():
+        """诊断每个角色「实际会走哪条路径」：真实 LLM 还是 Mock，以及原因/最近错误。
+
+        这是排查「我填了 Key 怎么没调用」最快的地方：
+        mode=mock 时会给出 reason（force_mock / no_api_key / call_failed），
+        call_failed 会附带异常摘要（如 401、超时、base_url 写错等）。
+        """
+        from .agents.llm import RUNTIME, _key_for, any_live_available, sdk_available
+        from .config import CAMPS, is_force_mock
+        s = SessionLocal()
+        try:
+            rows = []
+            for c in s.query(Character).all():
+                camp = CAMPS.get(c.camp, {})
+                own = bool((c.api_key or "").strip())
+                key = _key_for(c)
+                base_url = (c.api_base_url or "").strip() or camp.get("base_url", "")
+                rows.append({
+                    "name": c.name, "camp": c.camp,
+                    "model": (c.model or "").strip() or camp.get("model", ""),
+                    "base_url": base_url,
+                    "key_set": bool(key),
+                    "key_source": "角色专属" if own else ("阵营环境变量" if key else "无"),
+                    "effective": "live" if (key and not is_force_mock()) else "mock",
+                    "last": RUNTIME.get(c.name, {}),
+                })
+            return {"force_mock": is_force_mock(),
+                    "sdk_ok": sdk_available(),
+                    "any_live": any_live_available(s),
+                    "characters": rows}
+        finally:
+            s.close()
 
     # ---------- 日志查询 ----------
     @app.get("/api/messages")
