@@ -337,7 +337,7 @@ const state = {
   running:false, filter:"all", selected:null, detail:null, history:null, historyScope:"all", log:[],
   marketStatus:null, dailyStock:2,
   jobs:[], jobReport:[], backpackSlots:20, stackMax:5, jobApPerDay:2, llmMode:"mock",
-  medicineMenu:[], medStock:2, maxHp:100, totalChars:16, config:null,
+  medicineMenu:[], medStock:2, maxHp:100, totalChars:16, liveCount:0, config:null, llmTimer:null,
   apCosts:null, mapOpen:true,
   weaponsMenu:[], weaponStock:2,
   stepMode:false, frame:null, frameIndex:0, frameTotal:0
@@ -372,6 +372,7 @@ function applyMeta(d){
   if (d.stack_max) state.stackMax = d.stack_max;
   if (d.job_ap_per_day) state.jobApPerDay = d.job_ap_per_day;
   if (d.llm_mode) state.llmMode = d.llm_mode;
+  if (d.live_count !== undefined) state.liveCount = d.live_count;
   if (d.medicine_menu) state.medicineMenu = d.medicine_menu;
   if (d.med_stock) state.medStock = d.med_stock;
   if (d.weapons_menu) state.weaponsMenu = d.weapons_menu;
@@ -619,8 +620,8 @@ function headerHTML(){
     <span class="pill">回合 <b>${s ? s.round : "-"}</b></span>
     <span class="pill">存活 <b>${s ? s.alive_count : "-"}</b>/${state.totalChars}</span>
     <span class="pill">状态 <b style="color:${state.running ? "var(--good)" : "var(--muted)"}">${state.running ? "运行中" : "已暂停"}</b></span>
-    <span class="pill" title="真实模型路径下所有决策由 AI 自主产生，系统不预设决策路线">决策
-      <b style="color:${live ? "var(--good)" : "var(--warn)"}">${live ? "真实 LLM 自主" : "Mock 随机占位"}</b></span>
+    <span class="pill" title="配了 API Key 的角色由真实模型自主决策；没配的自动走 Mock。点开可看每个角色实际状态">
+      决策 <b style="color:${live ? "var(--good)" : "var(--warn)"}">${live ? `真实 LLM ${state.liveCount}/${state.totalChars}` : "Mock 随机占位"}</b></span>
     <div class="controls">
       <button class="primary" onclick="ctrl('start')">▶ 开始</button>
       <button onclick="ctrl('pause')">⏸ 暂停</button>
@@ -1249,7 +1250,10 @@ async function openConfig(){
   catch(e){ document.getElementById("configBody").innerHTML =
     '<div class="empty">读取配置失败：' + esc(e.message) + '</div>'; }
 }
-function closeConfig(){ document.getElementById("configModal").classList.remove("open"); }
+function closeConfig(){
+  stopLlmPoll();
+  document.getElementById("configModal").classList.remove("open");
+}
 function renderConfig(){
   const c = state.config;
   const body = document.getElementById("configBody");
@@ -1279,6 +1283,19 @@ function renderConfig(){
       <div style="margin-top:8px"><button onclick="loadLlmStatus()">🔄 刷新运行状态</button></div>
     </div>`;
   loadLlmStatus();
+  startLlmPoll();
+}
+
+/* 面板打开时每 3 秒刷新一次调用记录，边跑边能看见 API 真的被打到 */
+function startLlmPoll(){
+  stopLlmPoll();
+  state.llmTimer = setInterval(() => {
+    if (!document.getElementById("configModal").classList.contains("open")) { stopLlmPoll(); return; }
+    loadLlmStatus();
+  }, 3000);
+}
+function stopLlmPoll(){
+  if (state.llmTimer){ clearInterval(state.llmTimer); state.llmTimer = null; }
 }
 
 async function loadLlmStatus(){
@@ -1305,7 +1322,18 @@ async function loadLlmStatus(){
         <b>${esc(x.name)}</b> · ${esc(x.model)} · ${esc(x.base_url)}
         · Key:${x.key_set ? esc(x.key_source) : "无"} · ${tag}${err}</div>`;
     }).join("");
-    box.innerHTML = head + list;
+    const rec = (r.recent || []).slice().reverse().map(x => {
+      const t = new Date((x.ts || 0) * 1000).toLocaleTimeString("zh-CN", {hour12: false});
+      return `<div style="border-top:1px dashed var(--line);padding:2px 0">
+        ${x.ok ? '<span class="ok">✅</span>' : '<span class="no">⛔</span>'}
+        ${esc(t)} · <b>${esc(x.name)}</b> · ${esc(x.model)} · ${x.latency ?? "?"}s
+        ${x.ok ? `· ${x.actions} 个动作` : "· " + esc(x.error || "")}</div>`;
+    }).join("") || '<div class="no">还没有调用记录（先点 ▶ 开始 或 ⏭ 单步 推进一回合）</div>';
+    box.innerHTML = head + list +
+      `<div style="margin-top:10px"><b>📡 最近真实调用</b>　成功 <span class="ok">${r.calls_ok || 0}</span>
+        / 失败 <span class="no">${r.calls_failed || 0}</span>
+        <div class="no" style="font-size:10px">这些请求由 Python 服务端发出，浏览器 F12 的 Network 面板里看不到。</div>
+      </div>` + rec;
   } catch(e){ box.innerHTML = '<span class="no">读取失败：' + esc(e.message) + '</span>'; }
 }
 async function saveConfig(){

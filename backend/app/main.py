@@ -28,6 +28,17 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="AI 虚拟社会模拟系统", lifespan=lifespan)
 register_routes(app)
 
+
+@app.middleware("http")
+async def no_cache_html(request, call_next):
+    """前端每次改完都要能立刻看到：HTML 不做强缓存，避免浏览器端着旧页面。"""
+    resp = await call_next(request)
+    path = request.url.path
+    if path in ("/", "/index.html") or path.endswith(".html"):
+        resp.headers["Cache-Control"] = "no-store, must-revalidate"
+    return resp
+
+
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 if os.path.isdir(STATIC_DIR):
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

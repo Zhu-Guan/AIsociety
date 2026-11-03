@@ -289,7 +289,8 @@ def register_routes(app: FastAPI) -> None:
         mode=mock 时会给出 reason（force_mock / no_api_key / call_failed），
         call_failed 会附带异常摘要（如 401、超时、base_url 写错等）。
         """
-        from .agents.llm import RUNTIME, _key_for, any_live_available, sdk_available
+        from .agents.llm import (RECENT_CALLS, RUNTIME, _key_for, any_live_available,
+                                 sdk_available)
         from .config import CAMPS, is_force_mock
         s = SessionLocal()
         try:
@@ -308,9 +309,13 @@ def register_routes(app: FastAPI) -> None:
                     "effective": "live" if (key and not is_force_mock()) else "mock",
                     "last": RUNTIME.get(c.name, {}),
                 })
+            total_ok = sum(1 for x in RECENT_CALLS if x.get("ok"))
+            total_fail = sum(1 for x in RECENT_CALLS if not x.get("ok"))
             return {"force_mock": is_force_mock(),
                     "sdk_ok": sdk_available(),
                     "any_live": any_live_available(s),
+                    "calls_ok": total_ok, "calls_failed": total_fail,
+                    "recent": list(RECENT_CALLS)[-15:],
                     "characters": rows}
         finally:
             s.close()

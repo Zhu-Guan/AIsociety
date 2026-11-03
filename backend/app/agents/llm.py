@@ -13,10 +13,20 @@ import os
 import random
 import re
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Dict, List
 
 log = logging.getLogger("world.llm")
+
+
+# 最近的真实调用流水（环形缓冲，供前端「谁真的在调用 API」面板展示）。
+# 浏览器 Network 面板看不到这些请求——它们是 Python 服务端发的，只有这里/服务日志能看。
+RECENT_CALLS: deque = deque(maxlen=60)
+
+
+def recent_calls(n: int = 20) -> List[dict]:
+    return list(RECENT_CALLS)[-n:]
 
 
 # 每个角色最近一次决策的**运行态**（不是持久数据，仅用于排查「为什么不调用 API」）：
@@ -53,6 +63,13 @@ def sdk_available() -> bool:
         return True
     except ImportError:
         return False
+
+
+def count_live(chars) -> int:
+    """这批角色里有多少个能真正走真实 LLM（受强制 Mock 约束）。"""
+    if is_force_mock():
+        return 0
+    return sum(1 for c in chars if _key_for(c))
 
 
 def any_live_available(session) -> bool:
@@ -288,12 +305,22 @@ class OpenAICompatClient:
                     args = {}
                 actions.append({"name": tc.function.name, "args": args})
             st = RUNTIME.get(character.name) or {"calls": 0, "fallbacks": 0}
+            latency = round(time.time() - t0, 2)
             note_runtime(character.name, mode="live", reason="", error=None,
                          model=self.model, base_url=self.base_url,
                          calls=int(st.get("calls", 0)) + 1,
                          fallbacks=int(st.get("fallbacks", 0)),
-                         latency=round(time.time() - t0, 2),
+                         latency=latency,
                          actions=len(actions))
+            RECENT_CALLS.append({"ts": time.time(), "name": character.name, "ok": True,
+                                 "model": self.model, "latency": latency,
+                                 "actions": len(actions), "error": None})
+            # 前几次调用打到控制台，方便肉眼确认「真的发出去了」
+            if int(st.get("calls", 0)) < 3:
+                print(f"[LLM] ✅ {character.name} 调用成功 {self.model} "
+                      f"({latency}s, {len(actions)} 个动作)", flush=True)
+            log.info("[LLM] %s 调用成功 %s %.2fs actions=%d",
+                     character.name, self.model, latency, len(actions))
             return Decision(text=text, actions=actions)
         except Exception as ex:  # 真实接口失败则降级为离线占位行为
             # 关键：以前这里完全静默，导致「填了 Key 却像没调用」无从排查。
@@ -306,6 +333,10 @@ class OpenAICompatClient:
                          calls=int(st.get("calls", 0)),
                          fallbacks=int(st.get("fallbacks", 0)) + 1,
                          latency=round(time.time() - t0, 2))
+            RECENT_CALLS.append({"ts": time.time(), "name": character.name, "ok": False,
+                                 "model": self.model,
+                                 "latency": round(time.time() - t0, 2),
+                                 "actions": 0, "error": brief})
             log.warning("[LLM] %s 调用失败（%s @ %s），已降级 Mock：%s",
                         character.name, self.model, self.base_url, brief)
             print(f"[LLM] {character.name} 调用失败（{self.model} @ {self.base_url}）"

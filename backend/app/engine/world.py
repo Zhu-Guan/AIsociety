@@ -29,7 +29,7 @@ from ..db import (
 )
 from .actions import (execute_actions, process_jobs, settle_gather, settle_market,
                       settle_pure_duels)
-from ..agents.llm import any_live_available
+from ..agents.llm import any_live_available, count_live
 from ..agents.tools import (TOOL_SPECS, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL,
                             T_FORAGE, T_START_JOB, T_PROPOSE, T_TRANSFER, T_REMEMBER,
                             T_ANNOUNCE, T_SEND, T_EAT, T_USE_MEDICINE)
@@ -487,6 +487,7 @@ class WorldEngine:
             "job_report": self.job_report,
             "market_status": self.market_status,
             "llm_mode": "live" if any_live_available(self.session) else "mock",
+            "live_count": count_live(chars),
             "characters": characters, "messages": messages, "events": events,
         }
         await bus.publish(payload)
@@ -549,6 +550,7 @@ class WorldEngine:
             "job_report": self.job_report,
             "market_status": self.market_status,
             "llm_mode": "live" if any_live_available(self.session) else "mock",
+            "live_count": count_live(chars),
             "alive_count": sum(1 for c in chars if c.alive),
             "total_chars": len(chars),
             "characters": [self._char_payload(c, full=True) for c in chars],
