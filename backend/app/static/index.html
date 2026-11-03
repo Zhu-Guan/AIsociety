@@ -1,0 +1,1299 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI 虚拟社会模拟 · 仪表盘</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#171c24; --panel2:#1f2630; --line:#2a313c;
+    --text:#e6edf3; --muted:#8b97a6; --accent:#4d6bfe; --good:#3fb950; --bad:#f85149; --warn:#d29922;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:13px;}
+  #root{height:100vh;display:flex;flex-direction:column;}
+  header{display:flex;align-items:center;gap:16px;padding:10px 16px;background:var(--panel);
+    border-bottom:1px solid var(--line);flex:none;}
+  header h1{font-size:16px;margin:0;font-weight:600;}
+  .pill{background:var(--panel2);border:1px solid var(--line);border-radius:20px;padding:3px 12px;color:var(--muted);font-size:12px;}
+  .pill b{color:var(--text);}
+  .controls{margin-left:auto;display:flex;gap:8px;}
+  button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;
+    padding:6px 14px;cursor:pointer;font-size:13px;}
+  button:hover{border-color:var(--accent);}
+  button.primary{background:var(--accent);border-color:var(--accent);}
+  button.danger{border-color:var(--bad);color:var(--bad);}
+  .layout{flex:1;display:grid;grid-template-columns:320px 1fr 380px;gap:10px;padding:10px;overflow:hidden;}
+  .col{background:var(--panel);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;overflow:hidden;min-height:0;}
+  .col h2{font-size:13px;margin:0;padding:10px 12px;border-bottom:1px solid var(--line);color:var(--muted);
+    text-transform:uppercase;letter-spacing:.5px;flex:none;}
+  .col .body{overflow:auto;padding:10px;}
+  .grid-cards{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+  .card{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px;cursor:pointer;}
+  .card.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
+  .card.dead{opacity:.45;}
+  .card .nm{display:flex;align-items:center;gap:6px;font-weight:600;}
+  .badge{font-size:10px;padding:1px 6px;border-radius:4px;color:#fff;}
+  .bar{height:5px;background:#2a313c;border-radius:3px;margin-top:5px;overflow:hidden;}
+  .bar > i{display:block;height:100%;}
+  .mini{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:4px;}
+  .msg{margin-bottom:6px;padding:6px 8px;background:var(--panel2);border-radius:6px;border-left:3px solid var(--line);}
+  .msg.sys{border-left-color:var(--warn);}
+  .msg.priv{border-left-color:var(--accent);}
+  .msg .meta{font-size:11px;color:var(--muted);margin-bottom:2px;}
+  .msg .meta b{color:var(--text);}
+  .filters{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);flex:none;}
+  .filters button{padding:3px 10px;font-size:12px;}
+  .filters button.on{border-color:var(--accent);color:var(--accent);}
+  .ev{margin-bottom:6px;font-size:12px;}
+  .ev .t{color:var(--muted);font-size:11px;}
+  .tag{padding:1px 6px;border-radius:4px;font-size:11px;}
+  .detail .row{display:flex;gap:8px;margin:4px 0;}
+  .detail .k{color:var(--muted);width:60px;flex:none;}
+  .note{background:var(--panel2);border-radius:6px;padding:6px;margin:4px 0;font-size:12px;}
+  .trust{display:flex;flex-wrap:wrap;gap:4px;}
+  .dprice{color:var(--warn);}
+  .drestore{color:var(--good);}
+  .news{background:var(--panel2);border-radius:6px;padding:5px 8px;margin:4px 0;font-size:12px;border-left:3px solid var(--good);}
+  .trust span{background:var(--panel2);border-radius:4px;padding:2px 6px;font-size:11px;}
+  .lb-row{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:12px;}
+  .lb-row .lb-name{width:78px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .lb-row .lb-bar{flex:1;}
+  .lb-row .lb-val{width:34px;text-align:right;flex:none;color:var(--muted);}
+  .net{width:100%;height:240px;display:block;background:radial-gradient(circle at 50% 50%, #141a22, #0e1116);border-radius:8px;}
+  .ops{position:fixed;right:14px;bottom:14px;background:var(--panel);border:1px solid var(--line);
+    border-radius:8px;padding:8px 10px;max-width:280px;opacity:.92;font-size:11px;}
+  .ops .t{color:var(--muted);margin-bottom:4px;}
+  .empty{color:var(--muted);}
+
+  /* 餐厅菜单：食物贴图卡片 */
+  .menu{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:6px 0;}
+  .dish{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:10px 8px;
+    display:flex;flex-direction:column;align-items:center;gap:3px;position:relative;transition:.15s;}
+  .dish:hover{border-color:var(--accent);transform:translateY(-1px);}
+  .dish .icon{font-size:30px;line-height:1;}
+  .dish .dname{font-weight:600;color:var(--text);font-size:12px;}
+  .dish .dmeta{display:flex;justify-content:space-between;width:100%;font-size:11px;margin-top:2px;}
+  .dish .dprice{color:var(--warn);}
+  .dish .drestore{color:var(--good);}
+  .menu-note{font-size:11px;color:var(--muted);margin:4px 0 2px;}
+  .dstock{font-size:10px;color:var(--muted);margin-top:2px;text-align:center;}
+  .dstock.hot{color:var(--warn);}
+  .auction{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin:5px 0;font-size:11px;}
+  .auction .atitle{font-weight:600;color:var(--text);margin-bottom:3px;}
+  .auction .win{color:var(--good);margin-top:2px;line-height:1.5;}
+  .auction .yield{color:var(--muted);margin-top:2px;line-height:1.5;}
+
+  /* 城镇工作 */
+  .jobs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:6px 0;}
+  .job{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 9px;
+    display:flex;gap:8px;align-items:center;}
+  .job .jicon{font-size:22px;line-height:1;}
+  .job .jbody{flex:1;min-width:0;}
+  .job .jmeta{font-size:10px;color:var(--muted);margin-top:2px;line-height:1.4;}
+  .worker{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 9px;margin:4px 0;font-size:11px;}
+  .wbar{height:4px;background:#2a313c;border-radius:3px;margin-top:5px;overflow:hidden;}
+  .wbar > i{display:block;height:100%;background:var(--warn);}
+  .job-report{background:var(--panel2);border-radius:6px;padding:6px 9px;font-size:11px;line-height:1.7;color:var(--muted);}
+
+  /* 背包格子 */
+  .bp-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;}
+  .bp-slot{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:5px 3px;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:58px;text-align:center;}
+  .bp-slot.empty-slot{border-style:dashed;color:var(--muted);opacity:.45;}
+  .bp-slot .bi{font-size:20px;line-height:1;}
+  .bp-slot .bn{font-size:9px;color:var(--text);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .bp-slot .bc{font-size:9px;color:var(--warn);}
+
+  /* 角色详情抽屉 */
+  .drawer{position:fixed;inset:0;z-index:50;display:none;}
+  .drawer.open{display:block;}
+  .drawer-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.5);}
+  .drawer-panel{position:absolute;top:0;right:0;height:100%;width:480px;max-width:94vw;background:var(--panel);
+    border-left:1px solid var(--line);box-shadow:-8px 0 28px rgba(0,0,0,.45);
+    display:flex;flex-direction:column;animation:slideIn .18s ease-out;}
+  @keyframes slideIn{from{transform:translateX(34px);opacity:.35}to{transform:translateX(0);opacity:1}}
+  .drawer-head{display:flex;align-items:center;gap:11px;padding:12px 14px;border-bottom:1px solid var(--line);flex:none;}
+  .drawer-head .avatar{width:42px;height:42px;border-radius:11px;display:flex;align-items:center;justify-content:center;font-size:22px;}
+  .drawer-head .ttl{font-weight:700;font-size:15px;display:flex;align-items:center;gap:7px;}
+  .drawer-head .sub{color:var(--muted);font-size:11px;margin-top:2px;}
+  .drawer-head .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:16px;border:1px solid var(--line);
+    border-radius:7px;padding:3px 10px;background:var(--panel2);}
+  .drawer-head .x:hover{border-color:var(--bad);color:var(--bad);}
+  .drawer-body{overflow:auto;padding:12px 14px;}
+  .dstats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:10px 0;}
+  .dstat{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px;text-align:center;}
+  .dstat .v{font-size:16px;font-weight:700;}
+  .dstat .l{font-size:10px;color:var(--muted);margin-top:2px;}
+  .dsub{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.5px;margin:14px 0 6px;
+    border-bottom:1px solid var(--line);padding-bottom:4px;display:flex;align-items:center;gap:8px;}
+  .dsub .filters{display:flex;gap:5px;text-transform:none;letter-spacing:0;}
+  .dsub .filters button{padding:2px 9px;font-size:11px;}
+  .dsub .filters button.on{border-color:var(--accent);color:var(--accent);}
+  .hmsg{margin-bottom:8px;padding:7px 9px;background:var(--panel2);border-radius:8px;border-left:3px solid var(--line);}
+  .hmsg.sys{border-left-color:var(--warn);}
+  .hmsg.priv{border-left-color:var(--accent);}
+  .hmsg.out{border-left-color:#58a6ff;}
+  .hmsg .meta{font-size:11px;color:var(--muted);margin-bottom:2px;}
+  .hmsg .meta b{color:var(--text);}
+
+  /* 菜单编辑弹窗 */
+  .modal{position:fixed;inset:0;z-index:60;display:none;}
+  .modal.open{display:block;}
+  .modal-backdrop{position:absolute;inset:0;background:rgba(0,0,0,.55);}
+  .modal-card{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:420px;max-width:94vw;
+    background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.5);
+    display:flex;flex-direction:column;max-height:86vh;}
+  .modal-head{display:flex;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);}
+  .modal-head h3{margin:0;font-size:14px;}
+  .modal-head .x{margin-left:auto;cursor:pointer;color:var(--muted);border:1px solid var(--line);
+    border-radius:7px;padding:3px 10px;background:var(--panel2);}
+  .modal-head .x:hover{border-color:var(--bad);color:var(--bad);}
+  .modal-body{overflow:auto;padding:12px 14px;}
+  .edit-row{display:flex;align-items:center;gap:10px;background:var(--panel2);border:1px solid var(--line);
+    border-radius:9px;padding:8px 10px;margin-bottom:8px;}
+  .edit-row .eicon{font-size:26px;}
+  .edit-row .ename{flex:1;font-weight:600;}
+  .edit-row label{font-size:11px;color:var(--muted);display:flex;flex-direction:column;gap:2px;}
+  .edit-row input{width:64px;background:#0e1116;border:1px solid var(--line);border-radius:6px;color:var(--text);
+    padding:4px 6px;font-size:13px;}
+  .modal-foot{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line);}
+  .modal-foot .spacer{margin-left:auto;}
+  .mlegend{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;}
+  .mchip{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:2px 8px;font-size:11px;}
+
+  /* 世界地图：普通面板，占据自己的空间，不再吸顶悬浮覆盖下方内容 */
+  .map-panel{padding:2px 0 10px;margin-bottom:8px;border-bottom:1px solid var(--line);}
+  .map-panel-head{display:flex;align-items:center;gap:8px;}
+  .map-panel h2{padding:2px 0 6px !important;border:0 !important;flex:1;}
+  .map-toggle{padding:2px 10px !important;font-size:11px !important;flex:none;}
+  /* 限制地图尺寸并居中，避免它撑满整栏把下方内容挤出视野 */
+  .map-panel svg{width:100%;max-width:360px;height:auto;display:block;margin:0 auto;}
+  .map-panel .mlegend{justify-content:center;}
+
+  /* 医院 / 决斗 */
+  .dheal{color:var(--good);}
+  .duel{background:var(--panel2);border:1px solid var(--line);border-left:3px solid #f778ba;
+    border-radius:7px;padding:6px 9px;margin:5px 0;font-size:11px;line-height:1.5;}
+  .duel .dw{color:#f778ba;font-weight:600;}
+  .dscene{color:var(--muted);font-size:10px;}
+  .duel-log{margin-top:4px;border-top:1px dashed var(--line);padding-top:4px;}
+  .duel-log>summary{cursor:pointer;color:var(--muted);font-size:10px;list-style:none;}
+  .duel-log>summary::-webkit-details-marker{display:none;}
+  .duel-log>summary::before{content:"▸ ";}
+  .duel-log[open]>summary::before{content:"▾ ";}
+  .duel-log>div{font-size:10px;color:var(--muted);padding:1px 0;line-height:1.45;}
+  /* 行动点消耗核查表 */
+  .ap-panel{background:var(--panel2);border:1px solid var(--line);border-radius:9px;margin:9px 0;padding:0;}
+  .ap-panel>summary{cursor:pointer;padding:8px 10px;font-size:12px;font-weight:600;list-style:none;}
+  .ap-panel>summary::-webkit-details-marker{display:none;}
+  .ap-panel>summary::before{content:"▸ ";color:var(--muted);}
+  .ap-panel[open]>summary::before{content:"▾ ";}
+  .ap-note{font-size:11px;color:var(--muted);padding:0 10px 7px;line-height:1.6;}
+  .ap-tbl{width:100%;border-collapse:collapse;font-size:11px;}
+  .ap-tbl th,.ap-tbl td{border-top:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top;}
+  .ap-tbl th{color:var(--muted);font-weight:500;}
+  .ap-tbl td.ap{font-weight:700;text-align:center;width:34px;color:var(--text);}
+  .ap-tbl td.code{color:var(--muted);font-family:monospace;font-size:10px;white-space:nowrap;}
+  .ap-tbl tr.k-extra td.ap{color:#f778ba;}
+  .ap-tbl tr.k-auto td.ap{color:var(--warn);}
+  .ap-tbl tr.k-free td.ap{color:var(--good);}
+  /* 角色增删 */
+  .card{position:relative;}
+  .del-x{position:absolute;top:5px;right:6px;font-size:11px;color:var(--muted);
+    border:1px solid var(--line);border-radius:5px;padding:0 5px;background:var(--panel);cursor:pointer;}
+  .del-x:hover{color:var(--bad);border-color:var(--bad);}
+  .col-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);flex:none;}
+  .col-head h2{border:0;padding:0;flex:1;}
+  .col-head button{padding:3px 9px;font-size:11px;}
+  /* 配置弹窗 / 表单 */
+  .cfg-note{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+    padding:9px 11px;font-size:11px;line-height:1.7;color:var(--muted);margin-bottom:10px;}
+  .cfg-note b{color:var(--text);}
+  .cfg-row{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);
+    border-radius:9px;padding:8px 10px;margin-bottom:8px;flex-wrap:wrap;}
+  .cfg-row .cn{font-weight:600;width:74px;flex:none;}
+  .cfg-row .cm{font-size:10px;color:var(--muted);width:100%;order:3;}
+  .cfg-row input[type=password],.cfg-row input[type=text]{flex:1;min-width:140px;background:#0e1116;
+    border:1px solid var(--line);border-radius:6px;color:var(--text);padding:5px 8px;font-size:12px;}
+  .cfg-row .ok{color:var(--good);font-size:11px;}
+  .cfg-row .no{color:var(--warn);font-size:11px;}
+  .cfg-switch{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);
+    border-radius:8px;padding:9px 11px;margin-bottom:10px;font-size:12px;}
+  .form-row{display:flex;flex-direction:column;gap:4px;margin-bottom:9px;font-size:11px;color:var(--muted);}
+  .form-row input,.form-row select{background:#0e1116;border:1px solid var(--line);border-radius:6px;
+    color:var(--text);padding:6px 8px;font-size:13px;}
+  .modal-card.wide{width:540px;}
+  /* 逐过程播放器 */
+  .stepbox{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:10px;}
+  .stepbox .step-body{padding:10px;}
+  .step-hint{font-size:11px;color:var(--muted);line-height:1.6;margin-bottom:8px;}
+  .step-frame{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12px;line-height:1.6;}
+  .sf{margin-bottom:8px;}
+  .sf .sf-act{color:var(--accent);}
+  .sf .sf-t{color:var(--muted);font-size:11px;margin-top:3px;}
+  .sf .sf-fb{font-size:10px;color:var(--warn);margin-top:3px;}
+  .sf-duel{border-left:3px solid #f778ba;padding-left:8px;}
+  .cat-del{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;
+    border:1px solid var(--line);border-radius:5px;color:var(--muted);cursor:pointer;font-size:11px;flex:none;}
+  .cat-del:hover{color:var(--bad);border-color:var(--bad);}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<div id="drawer" class="drawer">
+  <div class="drawer-backdrop" onclick="closeDrawer()"></div>
+  <div class="drawer-panel" id="drawerPanel"></div>
+</div>
+
+<div id="catModal" class="modal">
+  <div class="modal-backdrop" onclick="closeCatalog()"></div>
+  <div class="modal-card wide">
+    <div class="modal-head"><h3 id="catTitle">编辑目录</h3><span class="x" onclick="closeCatalog()">✕</span></div>
+    <div class="modal-body" id="catBody"></div>
+    <div class="modal-foot">
+      <button onclick="addCatItem()">＋ 新增</button>
+      <button onclick="resetCatalog()">↺ 恢复默认</button>
+      <span class="spacer"></span>
+      <button onclick="closeCatalog()">取消</button>
+      <button class="primary" onclick="saveCatalog()">💾 保存</button>
+    </div>
+  </div>
+</div>
+
+<div id="configModal" class="modal">
+  <div class="modal-backdrop" onclick="closeConfig()"></div>
+  <div class="modal-card wide">
+    <div class="modal-head"><h3>⚙ 模型 / API Key 配置</h3><span class="x" onclick="closeConfig()">✕</span></div>
+    <div class="modal-body" id="configBody"></div>
+    <div class="modal-foot">
+      <span class="spacer"></span>
+      <button onclick="closeConfig()">取消</button>
+      <button class="primary" onclick="saveConfig()">💾 保存并生效</button>
+    </div>
+  </div>
+</div>
+
+<div id="charModal" class="modal">
+  <div class="modal-backdrop" onclick="closeCharEditor()"></div>
+  <div class="modal-card">
+    <div class="modal-head"><h3>＋ 添加角色</h3><span class="x" onclick="closeCharEditor()">✕</span></div>
+    <div class="modal-body">
+      <div class="cfg-note">仅在<b>模拟暂停</b>时可增删角色；运行中按钮会禁用并提示先暂停。新角色从下一回合开始自主决策。</div>
+      <div class="form-row">角色名（唯一）<input id="cf_name" type="text" placeholder="例如 GPT-04"></div>
+      <div class="form-row">阵营<select id="cf_camp"></select></div>
+      <div class="form-row">模型（留空则自动用该阵营默认模型）<input id="cf_model" type="text" placeholder="自动"></div>
+      <div class="form-row">目标（逗号分隔，留空则随机）<input id="cf_goals" type="text" placeholder="生存、积累财富"></div>
+      <div class="form-row">性格 野心 / 风险 / 合作（0~1，留空随机）
+        <div style="display:flex;gap:6px">
+          <input id="cf_amb" type="number" step="0.1" min="0" max="1" placeholder="随机">
+          <input id="cf_risk" type="number" step="0.1" min="0" max="1" placeholder="随机">
+          <input id="cf_coop" type="number" step="0.1" min="0" max="1" placeholder="随机">
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span class="spacer"></span>
+      <button onclick="closeCharEditor()">取消</button>
+      <button class="primary" onclick="saveChar()">＋ 添加</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const WS_URL = (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/ws";
+const CAMP_COLORS = {
+  GPT:"#10a37f", DeepSeek:"#4d6bfe", Kimi:"#ff7a45",
+  Qwen:"#9b59b6", Claude:"#d97757", Gemini:"#4285f4"
+};
+const CAMP_EMOJI = {
+  GPT:"🤖", DeepSeek:"🐋", Kimi:"🌙",
+  Qwen:"🐫", Claude:"🎭", Gemini:"✦"
+};
+const MAP_LANDMARKS = [
+  {id:"camp", name:"中央营地", icon:"🏕", x:50, y:50},
+  {id:"restaurant", name:"餐厅", icon:"🍽", x:50, y:14},
+  {id:"forest", name:"森林", icon:"🌲", x:16, y:74},
+  {id:"town", name:"城镇", icon:"🏘", x:84, y:74},
+  {id:"hospital", name:"医院", icon:"🏥", x:84, y:20},
+  {id:"arena", name:"战场", icon:"⚔", x:50, y:90},
+];
+const EV_COLORS = {淘汰:"#f85149", 结盟:"#3fb950", 背叛:"#d29922", 战争:"#f85149", 系统:"#8b97a6", 转折:"#4d6bfe", 竞价:"#58a6ff", 工作:"#d29922", 决斗:"#f778ba"};
+// 按 Unicode code point 取首个 emoji，避免 str[0] 取到 UTF-16 高代理项而渲染成乱码
+function firstEmoji(s){ const a = Array.from(String(s || "")); return a.length ? a[0] : "•"; }
+
+const state = {
+  summary:null, messages:[], events:[], alliances:[], leaderboard:[], menu:[],
+  running:false, filter:"all", selected:null, detail:null, history:null, historyScope:"all", log:[],
+  marketStatus:null, dailyStock:2,
+  jobs:[], jobReport:[], backpackSlots:20, stackMax:5, jobApPerDay:2, llmMode:"mock",
+  medicineMenu:[], medStock:2, maxHp:100, totalChars:16, config:null,
+  apCosts:null, mapOpen:true,
+  weaponsMenu:[], weaponStock:2,
+  stepMode:false, frame:null, frameIndex:0, frameTotal:0
+};
+let ws = null, wsClosed = false;
+let MAX_FOOD = 30;   // 满饱食度上限（由后端 /api/state 或 WS 推送同步）
+
+function esc(s){
+  return String(s == null ? "" : s)
+    .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+    .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+async function fetchJSON(u, opts){
+  const r = await fetch(u, opts);
+  if(!r.ok){
+    let msg = u + " " + r.status;
+    try { const j = await r.json(); if (j && j.detail) msg = j.detail; } catch(_){}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+// 统一同步后端下发的世界元数据
+function applyMeta(d){
+  if (d.max_food) MAX_FOOD = d.max_food;
+  if (d.menu) state.menu = d.menu;
+  if (d.daily_stock) state.dailyStock = d.daily_stock;
+  if (d.market_status) state.marketStatus = d.market_status;
+  if (d.jobs) state.jobs = d.jobs;
+  if (d.job_report) state.jobReport = d.job_report;
+  if (d.backpack_slots) state.backpackSlots = d.backpack_slots;
+  if (d.stack_max) state.stackMax = d.stack_max;
+  if (d.job_ap_per_day) state.jobApPerDay = d.job_ap_per_day;
+  if (d.llm_mode) state.llmMode = d.llm_mode;
+  if (d.medicine_menu) state.medicineMenu = d.medicine_menu;
+  if (d.med_stock) state.medStock = d.med_stock;
+  if (d.weapons_menu) state.weaponsMenu = d.weapons_menu;
+  if (d.weapon_stock !== undefined) state.weaponStock = d.weapon_stock;
+  if (d.max_hp) state.maxHp = d.max_hp;
+  if (d.total_chars !== undefined) state.totalChars = d.total_chars;
+  else if (d.characters) state.totalChars = d.characters.length;
+}
+
+async function refresh(){
+  const [msgs, events, lb, alliances] = await Promise.all([
+    fetchJSON("/api/messages?limit=400"),
+    fetchJSON("/api/events?limit=120"),
+    fetchJSON("/api/leaderboard"),
+    fetchJSON("/api/alliances")
+  ]);
+  state.messages = msgs.slice().reverse();
+  state.events = events;
+  state.leaderboard = lb.current || [];
+  state.alliances = alliances;
+  render();
+}
+
+async function loadState(){
+  try {
+    const s = await fetchJSON("/api/state");
+    state.summary = s; state.running = s.running;
+    applyMeta(s);
+    await refresh();
+  } catch(e){ console.error(e); }
+}
+
+function connectWS(){
+  try { ws = new WebSocket(WS_URL); }
+  catch(e){ setTimeout(connectWS, 2000); return; }
+  ws.onmessage = async (ev) => {
+    try {
+      const d = JSON.parse(ev.data);
+      if (d.type === "state"){ state.summary = d; state.running = d.running; applyMeta(d); }
+      else if (d.type === "menu"){ state.menu = d.menu || state.menu; }
+      else if (d.type === "medicine_menu"){ state.medicineMenu = d.menu || state.medicineMenu; }
+      else if (d.type === "catalog"){
+        if (d.kind === "food") state.menu = d.items || state.menu;
+        else if (d.kind === "medicine") state.medicineMenu = d.items || state.medicineMenu;
+        else if (d.kind === "weapon") state.weaponsMenu = d.items || state.weaponsMenu;
+        else if (d.kind === "job") state.jobs = d.items || state.jobs;
+      }
+      else if (d.type === "frame"){
+        state.frame = d.frame; state.frameIndex = d.index; state.frameTotal = d.total;
+        if (d.frame && d.frame.state){ state.summary = d.frame.state; state.running = d.frame.state.running; applyMeta(d.frame.state); }
+        if (state.selected) showDetail(state.selected);
+        render();
+      }
+      else if (d.type === "round"){
+        state.running = d.running;
+        applyMeta(d);
+        state.summary = {round:d.round, alive_count:d.alive_count, running:d.running, characters:d.characters};
+        (d.messages||[]).forEach(m => state.messages.push(m));
+        state.messages = state.messages.slice(-600);
+        (d.events||[]).forEach(e => state.events.unshift(e));
+        state.events = state.events.slice(0,200);
+        const lb = await fetchJSON("/api/leaderboard"); state.leaderboard = lb.current || [];
+        state.alliances = await fetchJSON("/api/alliances");
+      }
+      if (state.selected) showDetail(state.selected);
+      render();
+    } catch(e){ console.error(e); }
+  };
+  ws.onclose = () => { if(!wsClosed) setTimeout(connectWS, 1500); };
+  ws.onerror = () => { try{ ws.close(); }catch(_){} };
+}
+
+async function ctrl(path){
+  try {
+    const r = await fetchJSON("/api/sim/" + path, {method:"POST"});
+    state.log = [`${path}：${r.msg || ""}`, ...state.log].slice(0, 8);
+    if (r.state){ state.summary = r.state; state.running = r.state.running; applyMeta(r.state); }
+    await refresh();
+  } catch(e){ state.log = [`${path} 失败：${e.message}`, ...state.log].slice(0, 8); render(); }
+}
+
+async function showDetail(name){
+  if (!name){ closeDrawer(); return; }
+  state.selected = name;
+  state.detail = null; state.history = null;
+  renderDrawer();           // 先打开抽屉（加载中）
+  try {
+    const [d, h] = await Promise.all([
+      fetchJSON("/api/characters/" + encodeURIComponent(name)),
+      fetchJSON("/api/characters/" + encodeURIComponent(name) + "/history?limit=2000")
+    ]);
+    state.detail = d; state.history = h;
+  } catch(e){ state.detail = null; state.history = null; }
+  render();                 // 同步更新左栏选中高亮
+  renderDrawer();
+}
+
+function closeDrawer(){
+  state.selected = null;
+  state.detail = null; state.history = null;
+  document.getElementById("drawer").classList.remove("open");
+  render();
+}
+
+function setHistoryScope(scope){
+  if (state.historyScope === scope){ return; }
+  state.historyScope = scope;
+  state.history = null;
+  renderDrawer();           // 立即切换筛显示
+  const name = state.selected;
+  if (!name) return;
+  fetchJSON("/api/characters/" + encodeURIComponent(name) + "/history?scope=" + scope + "&limit=2000")
+    .then(h => { state.history = h; renderDrawer(); })
+    .catch(() => {});
+}
+
+/* ---------- 通用目录编辑（餐厅/医院/武器库/工种，可增删改，相册式）---------- */
+const CATALOG_SCHEMA = {
+  food:     {title:"🍽 编辑餐厅菜单", kind:"food", fields:[
+    {k:"icon",label:"图标",w:46,type:"text"}, {k:"name",label:"名称",w:84,type:"text"},
+    {k:"price",label:"价格",w:60,type:"number"}, {k:"restore",label:"饱食度",w:60,type:"number"}]},
+  medicine: {title:"🏥 编辑医院药品", kind:"medicine", fields:[
+    {k:"icon",label:"图标",w:46,type:"text"}, {k:"name",label:"名称",w:84,type:"text"},
+    {k:"price",label:"价格",w:60,type:"number"}, {k:"heal",label:"回血",w:60,type:"number"}]},
+  weapon:   {title:"🗡 编辑武器库", kind:"weapon", fields:[
+    {k:"icon",label:"图标",w:46,type:"text"}, {k:"name",label:"名称",w:84,type:"text"},
+    {k:"price",label:"价格",w:60,type:"number"}, {k:"damage",label:"伤害",w:60,type:"number"}]},
+  job:      {title:"💼 编辑城镇工种", kind:"job", fields:[
+    {k:"icon",label:"图标",w:46,type:"text"}, {k:"name",label:"名称",w:84,type:"text"},
+    {k:"duration",label:"工期(天)",w:64,type:"number"}, {k:"daily_wage",label:"日薪",w:56,type:"number"},
+    {k:"bonus",label:"完工奖",w:56,type:"number"}, {k:"food_cost",label:"日耗食",w:56,type:"number"}]},
+};
+let catKind = null, catItems = [];
+function catState(kind){
+  if(kind==="food") return state.menu || [];
+  if(kind==="medicine") return state.medicineMenu || [];
+  if(kind==="weapon") return state.weaponsMenu || [];
+  if(kind==="job") return state.jobs || [];
+  return [];
+}
+function applyCatalog(kind, items){
+  if(kind==="food") state.menu = items;
+  else if(kind==="medicine") state.medicineMenu = items;
+  else if(kind==="weapon") state.weaponsMenu = items;
+  else if(kind==="job") state.jobs = items;
+}
+function openCatalog(kind){
+  catKind = kind;
+  catItems = catState(kind).map(it => ({...it}));
+  document.getElementById("catModal").classList.add("open");
+  renderCat();
+}
+function closeCatalog(){ document.getElementById("catModal").classList.remove("open"); }
+function renderCat(){
+  const sc = CATALOG_SCHEMA[catKind];
+  const title = document.getElementById("catTitle");
+  if(title) title.textContent = sc.title;
+  const body = document.getElementById("catBody");
+  if(!body) return;
+  if(!catItems.length){ body.innerHTML = '<div class="empty">暂无条目，点「＋ 新增」添加一种</div>'; return; }
+  body.innerHTML = catItems.map((it,i) => {
+    const fields = sc.fields.map(f => `
+      <label>${f.label}<input id="cf_${i}_${f.k}" type="${f.type}" value="${esc(it[f.k] ?? '')}" ${f.type==='number'?'min="0"':''}></label>`).join("");
+    return `<div class="edit-row">
+      <span class="cat-del" onclick="delCatItem(${i})" title="删除该条目">✕</span>
+      ${fields}
+    </div>`;
+  }).join("");
+}
+function delCatItem(i){ catItems.splice(i,1); renderCat(); }
+function addCatItem(){
+  const sc = CATALOG_SCHEMA[catKind];
+  const blank = {};
+  sc.fields.forEach(f => blank[f.k] = f.type === "number" ? 0 : (f.k === "icon" ? "🍴" : ""));
+  if(catKind !== "job") blank.id = Date.now() % 100000;
+  catItems.push(blank); renderCat();
+}
+async function saveCatalog(){
+  const sc = CATALOG_SCHEMA[catKind];
+  const items = catItems.map((it,i) => {
+    const o = {...it};
+    sc.fields.forEach(f => {
+      const el = document.getElementById(`cf_${i}_${f.k}`);
+      if(el) o[f.k] = f.type === "number" ? Math.max(0, parseInt(el.value,10) || 0) : el.value;
+    });
+    return o;
+  });
+  try {
+    const r = await fetchJSON("/api/catalog/"+catKind, {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({items})});
+    applyCatalog(catKind, r.items);
+    render(); closeCatalog();
+  } catch(e){ alert("保存失败：" + e.message); }
+}
+async function resetCatalog(){
+  try {
+    const d = await fetchJSON("/api/catalog/"+catKind+"/defaults");
+    catItems = d.items.map(it => ({...it})); renderCat();
+  } catch(e){ alert("恢复失败：" + e.message); }
+}
+
+/* ---------- renderers ---------- */
+function headerHTML(){
+  const s = state.summary;
+  const live = state.llmMode === "live";
+  return `<h1>🜂 AI 虚拟社会模拟</h1>
+    <span class="pill">回合 <b>${s ? s.round : "-"}</b></span>
+    <span class="pill">存活 <b>${s ? s.alive_count : "-"}</b>/${state.totalChars}</span>
+    <span class="pill">状态 <b style="color:${state.running ? "var(--good)" : "var(--muted)"}">${state.running ? "运行中" : "已暂停"}</b></span>
+    <span class="pill" title="真实模型路径下所有决策由 AI 自主产生，系统不预设决策路线">决策
+      <b style="color:${live ? "var(--good)" : "var(--warn)"}">${live ? "真实 LLM 自主" : "Mock 随机占位"}</b></span>
+    <div class="controls">
+      <button class="primary" onclick="ctrl('start')">▶ 开始</button>
+      <button onclick="ctrl('pause')">⏸ 暂停</button>
+      <button onclick="ctrl('step')">⏭ 单步</button>
+      <button class="danger" onclick="ctrl('reset')">⟲ 重置</button>
+      <button onclick="openConfig()">⚙ 模型配置</button>
+    </div>`;
+}
+
+function charactersHTML(){
+  const chars = (state.summary ? state.summary.characters : []) || [];
+  const canEdit = !state.running;
+  const cards = chars.map(c => {
+    const color = CAMP_COLORS[c.camp] || "#888";
+    const slots = (c.backpack||[]).length;
+    const items = (c.backpack||[]).reduce((n,it)=>n+(Number(it.count)||0),0);
+    const job = c.job || {};
+    const act = job.remaining > 0
+      ? `💼 ${esc(job.name)} ${job.done}/${job.duration}天`
+      : esc(Array.from(c.current_action||"😶 静观").slice(0,8).join(""));
+    return `<div class="card${state.selected===c.name?" sel":""}${c.status==="dead"?" dead":""}" onclick="showDetail('${esc(c.name)}')">
+      <span class="del-x" title="${canEdit?'删除该角色':'请先暂停模拟'}" ${canEdit?'':'disabled style="opacity:.35;cursor:not-allowed"'}
+        onclick="event.stopPropagation();${canEdit?`delChar('${esc(c.name)}')`:''}">✕</span>
+      <div class="nm"><span class="badge" style="background:${color}">${esc(c.camp)}</span><span>${esc(c.name)}</span></div>
+      <div class="mini"><span>金币 ${c.gold}</span><span>食物 ${c.food}/${MAX_FOOD}</span><span>生命 ${c.hp}</span><span>AP ${c.action_points}/${c.action_points_max}</span></div>
+      <div class="mini"><span>🎒 ${slots}/${state.backpackSlots}格 · ${items}件</span><span>${act}</span></div>
+      <div class="bar"><i style="width:${Math.min(100,c.gold/120*100)}%;background:#d29922"></i></div>
+      <div class="bar"><i style="width:${Math.min(100,c.food/MAX_FOOD*100)}%;background:#3fb950"></i></div>
+      <div class="bar"><i style="width:${Math.min(100,c.hp)}%;background:#f85149"></i></div>
+      <div class="bar"><i style="width:${Math.min(100,(c.action_points/c.action_points_max)*100)}%;background:#58a6ff"></i></div>
+    </div>`;
+  }).join("");
+  return `<div class="col-head"><h2>角色（${chars.length}）</h2>
+      <button ${canEdit?'':'disabled title="请先暂停模拟" style="opacity:.45;cursor:not-allowed"'} onclick="openCharEditor()">＋ 添加角色</button>
+    </div>
+    <div class="body" id="leftBody"><div class="grid-cards">${cards || '<div class="empty">暂无数据</div>'}</div></div>`;
+}
+
+function messagesHTML(){
+  const list = state.messages.filter(m => {
+    if (state.filter === "public") return !m.private && !m.system;
+    if (state.filter === "private") return m.private && !m.system;
+    if (state.filter === "system") return m.system;
+    return true;
+  });
+  const body = list.map(m => {
+    const cls = m.system ? " sys" : (m.private ? " priv" : "");
+    const to = m.to === "ALL" ? "全体" : esc(m.to);
+    return `<div class="msg${cls}"><div class="meta">R${m.round} <b>${esc(m.from)}</b> → ${to}${m.system?" · 系统":""}</div><div>${esc(m.content)}</div></div>`;
+  }).join("");
+  const filters = [["all","全部"],["public","公开"],["private","私聊"],["system","系统"]].map(([k,v]) =>
+    `<button class="${state.filter===k?"on":""}" onclick="window.__setFilter('${k}')">${v}</button>`).join("");
+  return `<h2>实时对话流</h2><div class="filters">${filters}</div><div class="body" id="msgBody">${body || '<div class="empty">暂无消息</div>'}</div>`;
+}
+
+function leaderboardHTML(){
+  const lb = state.leaderboard;
+  const maxGold = Math.max(1, ...lb.map(c => c.gold || 0));
+  const rows = lb.map(c => {
+    const color = CAMP_COLORS[c.camp] || "#888";
+    return `<div class="lb-row">
+      <span class="lb-name"><span class="badge" style="background:${color};font-size:9px;padding:0 4px">${esc(c.camp)}</span> ${esc(c.name)}</span>
+      <div class="lb-bar bar"><i style="width:${Math.min(100,(c.gold||0)/maxGold*100)}%;background:${color}"></i></div>
+      <span class="lb-val">${c.gold}</span>
+    </div>`;
+  }).join("");
+  return rows || '<div class="empty">暂无</div>';
+}
+
+function networkSVG(){
+  const chars = (state.summary ? state.summary.characters : state.leaderboard) || [];
+  if (chars.length === 0) return '<div class="empty">暂无</div>';
+  const W = 360, H = 240, cx = W/2, cy = H/2, R = 92;
+  const pos = {};
+  chars.forEach((c,i) => {
+    const a = (i / chars.length) * Math.PI * 2 - Math.PI/2;
+    pos[c.name] = [cx + R*Math.cos(a), cy + R*Math.sin(a)];
+  });
+  const active = (state.alliances||[]).filter(a => a.status === "active");
+  const lines = active.map(a => {
+    const p1 = pos[a.a], p2 = pos[a.b];
+    if (!p1 || !p2) return "";
+    return `<line x1="${p1[0]}" y1="${p1[1]}" x2="${p2[0]}" y2="${p2[1]}" stroke="#3fb950" stroke-width="1.4" opacity="0.8"/>`;
+  }).join("");
+  const dots = chars.map((c,i) => {
+    const p = pos[c.name]; const color = CAMP_COLORS[c.camp] || "#888";
+    const r = c.status === "dead" ? 5 : 8;
+    const op = c.status === "dead" ? 0.4 : 1;
+    return `<g opacity="${op}"><circle cx="${p[0]}" cy="${p[1]}" r="${r}" fill="${color}" stroke="#0e1116" stroke-width="1.5"/>
+      <text x="${p[0]}" y="${p[1]-r-3}" fill="#e6edf3" font-size="8" text-anchor="middle">${esc(c.name)}</text></g>`;
+  }).join("");
+  return `<svg class="net" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${lines}${dots}</svg>`;
+}
+
+function eventsHTML(){
+  return (state.events||[]).map(e => {
+    const col = EV_COLORS[e.type] || "#888";
+    return `<div class="ev"><span class="t">R${e.round} </span>
+      <span class="tag" style="background:${col}33;color:${col}">${esc(e.type)}</span> ${esc(e.title)}</div>`;
+  }).join("") || '<div class="empty">暂无事件</div>';
+}
+
+function minimapSVG(){
+  const chars = (state.summary ? state.summary.characters : []) || [];
+  if (!chars.length) return '<div class="empty">暂无</div>';
+  const S = 100, W = 360, H = 320, sx = W / S, sy = H / S;
+  const lm = MAP_LANDMARKS.map(m => `
+    <g transform="translate(${m.x*sx},${m.y*sy})">
+      <circle r="17" fill="#1f2630" stroke="#2a313c"/>
+      <text x="0" y="6" text-anchor="middle" font-size="16">${m.icon}</text>
+      <text x="0" y="32" text-anchor="middle" font-size="9" fill="#8b97a6">${esc(m.name)}</text>
+    </g>`).join("");
+  const posOf = {}; chars.forEach(c => { posOf[c.name] = [(c.pos_x||50)*sx, (c.pos_y||50)*sy]; });
+  const lines = (state.alliances||[]).filter(a => a.status === "active").map(a => {
+    const p1 = posOf[a.a], p2 = posOf[a.b]; if (!p1 || !p2) return "";
+    return `<line x1="${p1[0]}" y1="${p1[1]}" x2="${p2[0]}" y2="${p2[1]}" stroke="#3fb950" stroke-width="1.3" opacity="0.7" stroke-dasharray="3 3"/>`;
+  }).join("");
+  const dots = chars.map(c => {
+    const color = CAMP_COLORS[c.camp] || "#888";
+    const x = (c.pos_x||50)*sx, y = (c.pos_y||50)*sy;
+    const dead = c.status === "dead";
+    const sel = state.selected === c.name;
+    const act = (c.current_action || "😶 静观");
+    const emoji = firstEmoji(act);
+    return `<g transform="translate(${x},${y})" style="cursor:pointer" onclick="showDetail('${esc(c.name)}')">
+        ${sel ? `<circle r="12" fill="none" stroke="${color}" stroke-width="2"/>` : ""}
+        <circle r="${sel?7:5}" fill="${dead?'#555':color}" opacity="${dead?0.35:1}" stroke="#0e1116" stroke-width="1.5"/>
+        <text x="0" y="-10" text-anchor="middle" font-size="11">${emoji}</text>
+        ${sel ? `<text x="0" y="20" text-anchor="middle" font-size="10" fill="#e6edf3">${esc(c.name)}</text>` : ""}
+        <title>${esc(c.name)} · ${esc(act)}</title>
+      </g>`;
+  }).join("");
+  const counts = {};
+  chars.forEach(c => { const k = firstEmoji(c.current_action||"😶 静观"); counts[k] = (counts[k]||0)+1; });
+  const legend = Object.entries(counts).map(([k,v]) => `<span class="mchip">${k} ${v}</span>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:radial-gradient(circle at 50% 50%, #141a22, #0e1116);border-radius:8px" preserveAspectRatio="xMidYMid meet">${lines}${lm}${dots}</svg>
+    <div class="mlegend">${legend || '<span class="empty">暂无</span>'}</div>`;
+}
+
+function townHTML(){
+  const jobs = state.jobs || [];
+  const cards = jobs.map(j => `
+    <div class="job">
+      <span class="jicon">${esc(j.icon || "💼")}</span>
+      <div class="jbody">
+        <b>${esc(j.name)}</b>
+        <div class="jmeta">⏳ ${j.duration} 天 · 💰 日薪 ${j.daily_wage} · 🎁 完工 +${j.bonus} · 🍖 每天 -${j.food_cost}</div>
+      </div>
+    </div>`).join("");
+  const chars = (state.summary ? state.summary.characters : []) || [];
+  const working = chars.filter(c => c.job && c.job.remaining > 0);
+  const workHTML = working.length
+    ? working.map(c => {
+        const j = c.job;
+        const pct = Math.round((j.done / j.duration) * 100);
+        return `<div class="worker"><b>${esc(c.name)}</b> · ${esc(j.icon||"")} ${esc(j.name)} 第 ${j.done}/${j.duration} 天（还剩 ${j.remaining} 天）
+          <div class="wbar"><i style="width:${pct}%"></i></div></div>`;
+      }).join("")
+    : '<div class="note">暂无人在工作</div>';
+  const report = state.jobReport || [];
+  const rd = state.summary ? state.summary.round : "";
+  const reportHTML = report.length
+    ? '<h2 style="padding:10px 0 6px;border:0">📋 本回合工作结算</h2><div class="job-report">' +
+      report.map(r => `<div>R${rd} ${esc(r.name)} · ${esc(r.job)} 第${r.day}/${r.duration}天：日薪 +${r.wage} 金币、🍖-${r.food_cost}${r.finished ? ` · 🎁 完工奖 +${r.bonus} 金币` : ""}</div>`).join("") +
+      '</div>'
+    : "";
+  return `<div style="display:flex;align-items:center;gap:8px">
+      <h2 style="padding:10px 0 6px;border:0;flex:1">🏘 城镇 · 工作</h2>
+      <button onclick="openCatalog('job')" style="padding:3px 10px;font-size:11px">✏️ 编辑工种</button>
+    </div>
+    <div class="menu-note">工作锁定到工期结束；每个工作日自动消耗 ${state.jobApPerDay} 行动点、发当日薪酬、掉饱食度；金币无上限。<b>例外：被卷入决斗则工作立即中断，需重新开工</b></div>
+    <div class="jobs">${cards || '<div class="empty">暂无职位</div>'}</div>
+    <h2 style="padding:10px 0 6px;border:0">👷 在岗（${working.length}）</h2>${workHTML}
+    ${reportHTML}`;
+}
+
+function restaurantHTML(){
+  const menu = state.menu || [];
+  if (!menu.length) return '';
+  const stock = state.dailyStock || 2;
+  const report = state.marketStatus;
+  const dishReport = {};
+  if (report) (report.dishes||[]).forEach(d => { dishReport[d.name] = d; });
+  const items = menu.map(m => {
+    const dr = dishReport[m.name];
+    const left = dr ? dr.left : stock;
+    const demand = dr ? dr.demand : 0;
+    const topBid = dr ? dr.top_bid : 0;
+    const hot = demand > stock;
+    return `
+    <div class="dish">
+      <span class="icon">${esc(m.icon || "🍴")}</span>
+      <span class="dname">${esc(m.name)}</span>
+      <div class="dmeta"><span class="dprice">💰 ${m.price}</span><span class="drestore">🍖 +${m.restore}</span></div>
+      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${stock}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
+    </div>`;
+  }).join("");
+  const contested = report ? (report.dishes||[]).filter(d => d.demand > d.stock) : [];
+  const auctionFeed = contested.length
+    ? contested.map(d => `<div class="auction">
+        <div class="atitle">${esc(d.icon||"🍴")} ${esc(d.name)} · ${d.demand} 人抢 ${d.stock} 份</div>
+        <div class="win">🏆 ${d.winners.length ? d.winners.map(w => esc(w.name)+'（'+(w.mode==='duel'?'🗡决斗胜出':'💰竞价')+'，'+w.paid+'金币，加价+'+w.bid+'）').join('、') : '无人成交'}</div>
+        ${d.yielded.length ? '<div class="yield">🤝 退让：'+d.yielded.map(esc).join('、')+'</div>' : ''}
+      </div>`).join("")
+    : '<div class="note">本回合暂无抢购（供应充足或无人购买）</div>';
+  const buys = (state.messages||[])
+    .filter(m => m.system && /竞价成功|退让|购买意向/.test(m.content))
+    .slice(-10).reverse();
+  const feed = buys.length
+    ? buys.map(m => `<div class="news">R${m.round} ${esc(m.content.replace('【系统】',''))}</div>`).join("")
+    : '<div class="note">暂无交易记录</div>';
+  return `<div style="display:flex;align-items:center;gap:8px">
+      <h2 style="padding:10px 0 6px;border:0;flex:1">🍽 餐厅菜单（实时）</h2>
+      <button onclick="openCatalog('food')" style="padding:3px 10px;font-size:11px">✏️ 编辑</button>
+    </div>
+    <div class="menu-note">满饱食度上限 ${MAX_FOOD} · 每天(每回合)每道菜仅 ${stock} 份 · 多人抢购可竞价(价高者得)或决斗(额外 1 AP，回合制：被发起者先手、首回合禁逃、直至死亡或逃跑)，其余退让 · 决斗会打断工作 · 购得食物存入背包 · 怎么买由 AI 自己权衡</div>
+    <div class="menu">${items}</div>
+    <h2 style="padding:10px 0 6px;border:0">⚖️ 本回合竞价</h2>${auctionFeed}
+    <h2 style="padding:10px 0 6px;border:0">最近交易</h2>${feed}`;
+}
+
+function hospitalHTML(){
+  const menu = state.medicineMenu || [];
+  if (!menu.length) return '';
+  const stock = state.medStock || 2;
+  const report = state.marketStatus;
+  const medReport = {};
+  if (report) (report.medicines || []).forEach(d => { medReport[d.name] = d; });
+  const items = menu.map(m => {
+    const dr = medReport[m.name];
+    const left = dr ? dr.left : stock;
+    const demand = dr ? dr.demand : 0;
+    const topBid = dr ? dr.top_bid : 0;
+    const hot = demand > stock;
+    return `<div class="dish">
+      <span class="icon">${esc(m.icon || "💊")}</span>
+      <span class="dname">${esc(m.name)}</span>
+      <div class="dmeta"><span class="dprice">💰 ${m.price}</span><span class="dheal">❤ +${m.heal}</span></div>
+      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${stock}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
+    </div>`;
+  }).join("");
+  const contested = report ? (report.medicines || []).filter(d => d.demand > d.stock) : [];
+  const auctionFeed = contested.length
+    ? contested.map(d => `<div class="auction">
+        <div class="atitle">${esc(d.icon||"💊")} ${esc(d.name)} · ${d.demand} 人抢 ${d.stock} 份</div>
+        <div class="win">🏆 ${d.winners.length ? d.winners.map(w => esc(w.name)+'（'+(w.mode==='duel'?'🗡决斗胜出':'💰竞价')+'，'+w.paid+'金币，加价+'+w.bid+'）').join('、') : '无人成交'}</div>
+        ${d.yielded.length ? '<div class="yield">🤝 退让：'+d.yielded.map(esc).join('、')+'</div>' : ''}
+      </div>`).join("")
+    : '<div class="note">本回合暂无药品抢购</div>';
+  const buys = (state.messages || [])
+    .filter(m => m.system && /购得|退让|决斗|撤退/.test(m.content))
+    .slice(-8).reverse();
+  const feed = buys.length
+    ? buys.map(m => `<div class="news">R${m.round} ${esc(m.content.replace('【系统】',''))}</div>`).join("")
+    : '<div class="note">暂无相关记录</div>';
+  return `<div style="display:flex;align-items:center;gap:8px">
+      <h2 style="padding:10px 0 6px;border:0;flex:1">🏥 医院 · 药品（实时）</h2>
+      <button onclick="openCatalog('medicine')" style="padding:3px 10px;font-size:11px">✏️ 编辑</button>
+    </div>
+    <div class="menu-note">生命上限 ${state.maxHp} · 每种药品每天(每回合)仅 ${stock} 份（极少量）· 可竞价或决斗(额外 1 AP，同一套回合制决斗) · 购得药品存入背包，由 AI 自己决定何时 use_medicine 用药回血</div>
+    <div class="menu">${items}</div>
+    <h2 style="padding:10px 0 6px;border:0">⚖️ 本回合药品争抢</h2>${auctionFeed}
+    <h2 style="padding:10px 0 6px;border:0">最近记录</h2>${feed}`;
+}
+
+const DUEL_RESULT_LABEL = {"死亡":"💀 有人阵亡", "逃跑":"🏳 一方逃跑",
+  "力竭":"⏱ 打满上限按生命判胜", "轮空":"🍀 轮空晋级", "对战":"⚔ 交手", "撤退":"🏳 撤退"};
+
+function weaponShopHTML(){
+  const menu = state.weaponsMenu || [];
+  if (!menu.length) return '';
+  const stock = state.weaponStock || 2;
+  const report = state.marketStatus;
+  const wReport = {};
+  if (report) (report.weapons || []).forEach(d => { wReport[d.name] = d; });
+  const items = menu.map(m => {
+    const dr = wReport[m.name];
+    const left = dr ? dr.left : stock;
+    const demand = dr ? dr.demand : 0;
+    const topBid = dr ? dr.top_bid : 0;
+    const hot = demand > stock;
+    return `
+    <div class="dish">
+      <span class="icon">${esc(m.icon || "🗡")}</span>
+      <span class="dname">${esc(m.name)}</span>
+      <div class="dmeta"><span class="dprice">💰 ${m.price}</span><span class="drestore">🗡 ${m.damage}</span></div>
+      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${stock}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
+    </div>`;
+  }).join("");
+  const contested = report ? (report.weapons || []).filter(d => d.demand > d.stock) : [];
+  const auctionFeed = contested.length
+    ? contested.map(d => `<div class="auction">
+        <div class="atitle">${esc(d.icon||"🗡")} ${esc(d.name)} · ${d.demand} 人抢 ${d.stock} 份</div>
+        <div class="win">🏆 ${d.winners.length ? d.winners.map(w => esc(w.name)+'（'+(w.mode==='duel'?'🗡决斗胜出':'💰竞价')+'，'+w.paid+'金币，加价+'+w.bid+'）').join('、') : '无人成交'}</div>
+        ${d.yielded.length ? '<div class="yield">🤝 退让：'+d.yielded.map(esc).join('、')+'</div>' : ''}
+      </div>`).join("")
+    : '<div class="note">本回合暂无武器抢购（供应充足或无人购买）</div>';
+  const buys = (state.messages || [])
+    .filter(m => m.system && /购得|退让|决斗/.test(m.content))
+    .slice(-8).reverse();
+  const feed = buys.length
+    ? buys.map(m => `<div class="news">R${m.round} ${esc(m.content.replace('【系统】',''))}</div>`).join("")
+    : '<div class="note">暂无相关记录</div>';
+  return `<div style="display:flex;align-items:center;gap:8px">
+      <h2 style="padding:10px 0 6px;border:0;flex:1">🗡 武器库（实时）</h2>
+      <button onclick="openCatalog('weapon')" style="padding:3px 10px;font-size:11px">✏️ 编辑</button>
+    </div>
+    <div class="menu-note">徒手攻击固定 1 伤害；只有持武器才按武器 damage 结算——攻击与决斗都会自动取背包里伤害最高的武器。每种武器每天(每回合)仅 ${stock} 份 · 可竞价或决斗(额外 1 AP，同一套回合制决斗)。成交武器存入背包(带伤害值)</div>
+    <div class="menu">${items}</div>
+    <h2 style="padding:10px 0 6px;border:0">⚖️ 本回合武器争抢</h2>${auctionFeed}
+    <h2 style="padding:10px 0 6px;border:0">最近记录</h2>${feed}`;
+}
+
+function duelHTML(){
+  const cur = (state.marketStatus && state.marketStatus.duels) || [];
+  const hist = (state.events || []).filter(e => e.type === "决斗").slice(0, 6);
+  if (!cur.length && !hist.length) return '';
+  const curHTML = cur.map(d => {
+    const log = Array.isArray(d.log) ? d.log : [];
+    const logHTML = log.length
+      ? `<details class="duel-log"><summary>逐回合过程（${esc(d.rounds || log.length)} 个决斗回合）</summary>` +
+        log.map(x => `<div>${esc(x)}</div>`).join("") + `</details>`
+      : "";
+    const scene = d.scene ? `<span class="dscene">${esc(d.scene)}</span>` : "";
+    return `<div class="duel">
+      <div><span class="dw">${esc(d.a)}</span>${d.b ? ' ⚔ '+esc(d.b) : ''} ${scene} · ${esc(d.item || "")}</div>
+      <div>先手：<b>${esc(d.defender || d.b || "—")}</b>（被发起决斗的人） · ${esc(DUEL_RESULT_LABEL[d.result] || d.result || "")}${d.killed ? ' · 💀 '+esc(d.killed)+' 阵亡' : ''}${d.fled ? ' · 🏳 '+esc(d.fled)+' 逃跑' : ''} · 🏆 ${esc(d.winner || "平局")}</div>
+      <div style="color:var(--muted)">${esc(d.detail || "")}</div>
+      ${logHTML}
+    </div>`;
+  }).join("");
+  const histHTML = hist.map(e => `<div class="duel">
+      <div><span class="dw">R${e.round}</span> ${esc(e.title)}</div>
+      <div style="color:var(--muted)">${esc(e.detail)}</div>
+    </div>`).join("");
+  return `<h2 style="padding:10px 0 6px;border:0">🗡 决斗记录（本回合 ${cur.length} · 最近 ${hist.length}）</h2>` +
+    curHTML + histHTML;
+}
+
+// 行动点消耗核查表：完全由后端 /api/ap_costs 驱动，避免前端与规则不一致
+function apHTML(){
+  const d = state.apCosts;
+  if (!d) return `<details class="ap-panel"><summary>⚡ 行动点消耗表（核查用）</summary><div class="ap-note">加载中…</div></details>`;
+  const rows = (d.costs || []).map(x => `<tr class="k-${esc(x.kind)}">
+      <td>${esc(x.name)}</td>
+      <td class="code">${esc(x.tool)}</td>
+      <td class="ap">${Number(x.ap)}</td>
+      <td style="color:var(--muted)">${esc(x.note)}</td>
+    </tr>`).join("");
+  return `<details class="ap-panel" open>
+      <summary>⚡ 行动点消耗表（每回合回满 ${Number(d.per_turn)} AP · 点击折叠）</summary>
+      <div class="ap-note">主动发起/选择决斗额外 ${Number(d.duel_ap_cost)} AP：抢购 mode=duel 的购买意向 = 2 + ${Number(d.duel_ap_cost)} = ${2 + Number(d.duel_ap_cost)} AP；工作期间每工作日自动扣 ${Number(d.job_ap_per_day)} AP。</div>
+      <table class="ap-tbl"><thead><tr><th>动作</th><th>工具 / 来源</th><th>AP</th><th>说明</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    </details>`;
+}
+
+function histRow(m){
+  const me = state.selected;
+  const out = m.from === me;
+  const cls = m.system ? " sys" : (m.private ? " priv" : (out ? " out" : ""));
+  const to = m.to === "all" ? "全体" : esc(m.to);
+  const dir = out ? "📤" : "📥";
+  return `<div class="hmsg${cls}"><div class="meta">R${m.round} ${dir} <b>${esc(m.from)}</b> → ${to}${m.system?" · 系统":""}</div><div>${esc(m.content)}</div></div>`;
+}
+
+function renderDrawer(){
+  const el = document.getElementById("drawer");
+  const panel = document.getElementById("drawerPanel");
+  if (!state.selected){ el.classList.remove("open"); return; }
+  el.classList.add("open");
+  panel.innerHTML = drawerDetailHTML();
+}
+
+function drawerDetailHTML(){
+  const name = state.selected;
+  const d = state.detail;
+  if (!d) return `<div class="drawer-head"><span class="ttl">${esc(name)}</span>
+    <span class="x" onclick="closeDrawer()">✕</span></div>
+    <div class="drawer-body"><div class="empty">加载中…</div></div>`;
+  const color = CAMP_COLORS[d.camp] || "#888";
+  const emoji = CAMP_EMOJI[d.camp] || "🙂";
+  const h = state.history;
+  const msgs = h ? h.messages : [];
+  const nPub = msgs.filter(m => !m.private && !m.system).length;
+  const nPriv = msgs.filter(m => m.private && !m.system).length;
+  const nSys = msgs.filter(m => m.system).length;
+  const trust = Object.entries(d.trust || {}).map(([k,v]) =>
+    `<span>${esc(k)}: ${v>0?"+":""}${v}</span>`).join("");
+  const allies = (d.alliances||[]).map(a => `${esc(a.with)}(${esc(a.status)})`).join("、") || "无";
+  const notes = (d.notes||[]).slice().reverse().map(n => `<div class="note">R${n.round} ${esc(n.text)}</div>`).join("") || '<div class="note">暂无</div>';
+  // 背包：格子模型
+  const slots = d.backpack || [];
+  const bpItems = slots.reduce((n,it)=>n+(Number(it.count)||0),0);
+  const bpGrid = Array.from({length: state.backpackSlots}, (_,i) => {
+    const it = slots[i];
+    if (!it) return `<div class="bp-slot empty-slot"><span>＋</span></div>`;
+    const isMed = it.kind === "medicine";
+    const isWpn = it.kind === "weapon";
+    const sub = isWpn ? `🗡${it.damage}` : (isMed ? `❤${it.restore}` : `🍖${it.restore}`);
+    const color = isWpn ? "#d29922" : (isMed ? "var(--bad)" : "var(--warn)");
+    const title = isWpn ? `${esc(it.name)} · 伤害 ${it.damage}` :
+                  (isMed ? `${esc(it.name)} · 回复生命 ${it.restore}` : `${esc(it.name)} · 回复饱食度 ${it.restore}`);
+    return `<div class="bp-slot" title="${title}">
+        <span class="bi">${esc(it.icon||"🍴")}</span>
+        <span class="bn">${esc(it.name)}</span>
+        <span class="bc" style="color:${color}">${sub} · ${it.count}/${state.stackMax}</span>
+      </div>`;
+  }).join("");
+  const job = d.job || {};
+  const jobRow = job.remaining > 0
+    ? `<div class="row" style="display:flex;gap:8px;font-size:12px;margin-top:4px">
+        <span class="k" style="color:var(--muted);width:auto">工作</span>
+        <span>💼 ${esc(job.name)} 第 ${job.done}/${job.duration} 天 · 日薪 ${job.daily_wage} · 完工奖 +${job.bonus} · 每天 🍖-${job.food_cost} · 还剩 ${job.remaining} 天（锁定中）</span>
+      </div>` : "";
+  const statusTxt = d.status === "alive" ? "存活" : "已淘汰";
+  const totalTxt = h ? (h.total >= 2000 ? "2000+" : h.total) : "…";
+  return `<div class="drawer-head">
+      <div class="avatar" style="background:${color}22;border:1px solid ${color}">${emoji}</div>
+      <div>
+        <div class="ttl"><span class="badge" style="background:${color}">${esc(d.camp)}</span> ${esc(d.name)}</div>
+        <div class="sub">${esc(d.model)} · ${statusTxt}</div>
+      </div>
+      <span class="x" onclick="closeDrawer()">✕</span>
+    </div>
+    <div class="drawer-body">
+      <div class="row" style="display:flex;gap:8px;font-size:12px;color:var(--muted)">
+        <span>💰 金币 <b style="color:var(--text)">${d.gold}</b></span>
+        <span>🍖 食物 <b style="color:var(--text)">${d.food}/${MAX_FOOD}</b></span>
+        <span>❤ 生命 <b style="color:var(--text)">${d.hp}</b></span>
+        <span>⚡ AP <b style="color:var(--text)">${d.action_points}/${d.action_points_max}</b></span>
+      </div>
+      <div class="row" style="display:flex;gap:8px;font-size:12px;margin-top:4px">
+        <span class="k" style="color:var(--muted);width:auto">目标</span><span>${(d.goals||[]).join("、")}</span>
+      </div>
+      <div class="row" style="display:flex;gap:8px;font-size:12px;margin-top:4px">
+        <span class="k" style="color:var(--muted);width:auto">在干嘛</span><span>${esc(d.current_action || "—")}</span>
+      </div>
+      ${jobRow}
+      <div class="row" style="display:flex;gap:8px;font-size:12px;margin-top:4px">
+        <span class="k" style="color:var(--muted);width:auto">坐标</span><span>(${Math.round(d.pos_x||0)}, ${Math.round(d.pos_y||0)})</span>
+      </div>
+      <div class="row" style="display:flex;gap:8px;font-size:12px;margin-top:4px">
+        <span class="k" style="color:var(--muted);width:auto">性格</span>
+        <span>野心 ${d.personality?.ambition} · 风险 ${d.personality?.risk} · 合作 ${d.personality?.cooperation}</span>
+      </div>
+
+      <div class="dsub">🎒 背包（${slots.length}/${state.backpackSlots} 格 · ${bpItems} 件 · 单格上限 ${state.stackMax}）</div>
+      <div class="bp-grid">${bpGrid}</div>
+      <div class="dsub">对话历史（共 ${totalTxt} 条）</div>
+      <div class="dstats">
+        <div class="dstat"><div class="v">${msgs.length || "…"}</div><div class="l">当前显示</div></div>
+        <div class="dstat"><div class="v" style="color:var(--good)">${nPub}</div><div class="l">公开</div></div>
+        <div class="dstat"><div class="v" style="color:var(--accent)">${nPriv}</div><div class="l">私聊</div></div>
+        <div class="dstat"><div class="v" style="color:var(--warn)">${nSys}</div><div class="l">系统</div></div>
+      </div>
+      <div class="dsub">筛选
+        <span class="filters">
+          ${[["all","全部"],["sent","我发的"],["received","我收的"],["public","公开"],["private","私聊"],["system","系统"]]
+            .map(([k,v]) => `<button class="${state.historyScope===k?"on":""}" onclick="setHistoryScope('${k}')">${v}</button>`).join("")}
+        </span>
+      </div>
+      <div id="histList">
+        ${msgs.length ? msgs.map(histRow).join("") : '<div class="empty">暂无该角色的对话记录</div>'}
+      </div>
+
+      <div class="dsub">关系与联盟</div>
+      <div style="font-size:12px"><span class="k" style="color:var(--muted)">关系 </span><div class="trust" style="display:inline-flex;gap:4px;flex-wrap:wrap">${trust || "—"}</div></div>
+      <div style="font-size:12px;margin-top:4px"><span class="k" style="color:var(--muted)">联盟 </span>${allies}</div>
+
+      <div class="dsub">私人记忆</div>
+      ${notes}
+    </div>`;
+}
+
+function render(){
+  const root = document.getElementById("root");
+  // 重渲染前保存各栏滚动位置（刷新后不再被顶回顶端）
+  const lbSaved = document.getElementById("leftBody");
+  const mbSaved = document.getElementById("midBody");
+  const leftScroll = lbSaved ? lbSaved.scrollTop : 0;
+  const midScroll = mbSaved ? mbSaved.scrollTop : 0;
+
+  root.innerHTML = `<header>${headerHTML()}</header>
+    <div class="layout">
+      <div class="col">${charactersHTML()}</div>
+      <div class="col">
+        <h2>关键信息 · 世界概览</h2>
+        <div class="body" id="midBody">
+          <div class="map-panel">
+            <div class="map-panel-head">
+              <h2>🗺 世界地图（实时）</h2>
+              <button class="map-toggle" onclick="toggleMap()">${state.mapOpen ? "收起 ▲" : "展开 ▼"}</button>
+            </div>
+            ${state.mapOpen ? `<div class="menu-note">圆点=角色（颜色=阵营），emoji=当前动作，点圆点看档案与对话</div>
+            ${minimapSVG()}` : ""}
+          </div>
+          <h2 style="padding:10px 0 6px;border:0">💰 财富排行榜</h2>
+          ${leaderboardHTML()}
+          ${townHTML()}
+          ${restaurantHTML()}
+          ${hospitalHTML()}
+          ${weaponShopHTML()}
+          ${duelHTML()}
+          ${apHTML()}
+          <h2 style="padding:10px 0 6px;border:0">关系网络（绿=结盟）</h2>
+          ${networkSVG()}
+          <h2 style="padding:10px 0 6px;border:0">重大事件</h2>
+          ${eventsHTML()}
+        </div>
+      </div>
+      <div class="col">${stepHTML()}${messagesHTML()}</div>
+    </div>
+    <div class="ops"><div class="t">操作日志</div>${state.log.map(l=>`<div>${esc(l)}</div>`).join("")}</div>`;
+
+  // 恢复左栏 / 中间栏滚动位置
+  const lb = document.getElementById("leftBody");
+  const mb = document.getElementById("midBody");
+  if (lb) lb.scrollTop = leftScroll;
+  if (mb) mb.scrollTop = midScroll;
+  // 右侧实时对话流仍然自动滚到底部
+  const msgb = document.getElementById("msgBody");
+  if (msgb) msgb.scrollTop = msgb.scrollHeight;
+}
+
+/* ---------- 逐过程（手动单步）播放器 ---------- */
+function renderFrame(f){
+  if(!f) return '<div class="empty">暂无帧</div>';
+  if(f.phase === "round_start"){
+    return `<div class="sf"><b>🟢 第 ${f.round} 回合开始</b><div class="sf-t">${esc(f.text||"")}</div></div>`;
+  }
+  if(f.phase === "decision"){
+    const acts = (f.actions||[]).length ? (f.actions||[]).join("、") : "（沉默 / 只思考）";
+    const fb = (f.feedback||[]).map(x=>esc(x)).join("<br>");
+    return `<div class="sf"><b>🧑 #${f.order??"?"} ${esc(f.actor)}</b> 决定：<span class="sf-act">${esc(acts)}</span>` +
+      (f.text ? `<div class="sf-t">“${esc(f.text)}”</div>` : "") +
+      (fb ? `<div class="sf-fb">${fb}</div>` : "") + `</div>`;
+  }
+  if(f.phase === "duel_round"){
+    const lines = (f.lines||[]).map(x=>esc(x)).join(" ｜ ");
+    return `<div class="sf sf-duel"><b>⚔ ${esc(f.a)} vs ${esc(f.b)} · 第 ${f.dr} 回合</b><div class="sf-t">${lines}</div></div>`;
+  }
+  if(f.phase === "market"){
+    return `<div class="sf"><b>⚖ 本回合购买 / 竞价 / 决斗裁决完成</b><div class="sf-t">${esc(f.text||"")}</div></div>`;
+  }
+  if(f.phase === "round_end"){
+    return `<div class="sf"><b>🔚 第 ${f.round} 回合结束</b><div class="sf-t">${esc(f.text||"")}（点「下一步」后仪表盘刷新到本回合结果）</div></div>`;
+  }
+  return `<div class="sf">${esc(JSON.stringify(f))}</div>`;
+}
+function stepHTML(){
+  const sm = state.stepMode;
+  const has = state.frame && state.frameTotal > 0;
+  const toggle = `<button class="${sm?'primary':''}" onclick="toggleStepMode()">⏯ 逐过程：${sm?'开':'关'}</button>`;
+  let body = '';
+  if(sm){
+    body += `<div class="step-hint">逐过程已开启：点顶部「⏭ 单步」跑完一回合并生成分帧，再点下方「下一步」逐帧查看——先按角色序号看每个 AI 的决策，再看决斗的逐回合细节。</div>`;
+  }
+  if(has){
+    body += `<div class="step-frame">${renderFrame(state.frame)}</div>
+      <button class="primary" onclick="stepNext()">下一步 ▶ (${state.frameIndex+1}/${state.frameTotal})</button>`;
+  }
+  if(!body) body = '<div class="empty">未开启或未生成帧</div>';
+  return `<div class="stepbox">
+    <div class="col-head"><h2>▶ 逐过程播放器</h2>${toggle}</div>
+    <div class="step-body">${body}</div>
+  </div>`;
+}
+async function toggleStepMode(){
+  const on = !state.stepMode;
+  try{
+    const r = await fetchJSON("/api/sim/step_mode", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({on})});
+    state.stepMode = r.step_mode;
+    if(!on){ state.frame=null; state.frameTotal=0; state.frameIndex=0; }
+    render();
+  }catch(e){ alert(e.message); }
+}
+async function stepNext(){
+  try{
+    const r = await fetchJSON("/api/sim/step_next", {method:"POST"});
+    if(r.frame){ state.frame = r.frame; state.frameIndex = r.index; state.frameTotal = r.total; }
+    if(r.state){ state.summary = r.state; state.running = r.state.running; applyMeta(r.state); }
+    if(state.selected) showDetail(state.selected);
+    render();
+  }catch(e){ alert(e.message); }
+}
+
+/* ---------- 模型 / API Key 配置 ---------- */
+async function openConfig(){
+  document.getElementById("configModal").classList.add("open");
+  try { state.config = await fetchJSON("/api/config"); renderConfig(); }
+  catch(e){ document.getElementById("configBody").innerHTML =
+    '<div class="empty">读取配置失败：' + esc(e.message) + '</div>'; }
+}
+function closeConfig(){ document.getElementById("configModal").classList.remove("open"); }
+function renderConfig(){
+  const c = state.config;
+  const body = document.getElementById("configBody");
+  if (!c || !body) return;
+  const rows = c.camps.map(x => `
+    <div class="cfg-row">
+      <span class="cn">${esc(x.camp)}</span>
+      <input id="cfg_${esc(x.key_env)}" type="password" placeholder="留空 = 不修改" value="">
+      <span class="${x.configured ? 'ok' : 'no'}">${x.configured ? '已配置 ' + esc(x.masked) : '未配置'}</span>
+      <span class="cm">环境变量 <b>${esc(x.key_env)}</b> · 模型 ${esc(x.model)} · ${esc(x.base_url)}</span>
+    </div>`).join("");
+  body.innerHTML = `
+    <div class="cfg-note">
+      <b>在哪里填 API？</b> 就在下面按阵营填 Key，点「💾 保存并生效」。
+      配置会写入 <b>${esc(c.env_file)}</b>，并立即对运行中的世界生效（无需重启）；重启后依然有效。<br>
+      也可以手动编辑 backend/.env，或在启动服务的终端里设置同名系统环境变量。<br>
+      <b>关键一步：</b>必须取消下方「强制使用 Mock」的勾选，真实模型才会被调用；否则一律走离线随机占位。
+      关闭 Mock 且填好 Key 后，头部「决策」会变成 <b>真实 LLM 自主</b>；留空的阵营自动回退到 Mock。<br>
+      Key 只保存在本机，界面不会回显完整密钥。
+    </div>
+    <label class="cfg-switch"><input type="checkbox" id="cfg_mock" ${c.force_mock ? 'checked' : ''}>
+      强制使用 Mock 随机占位（取消勾选 = 启用真实 LLM 自主决策）</label>
+    ${rows}`;
+}
+async function saveConfig(){
+  const c = state.config;
+  if (!c) return;
+  const keys = {};
+  c.camps.forEach(x => {
+    const el = document.getElementById("cfg_" + x.key_env);
+    const v = el ? el.value.trim() : "";
+    if (v) keys[x.key_env] = v;          // 留空表示保持原值
+  });
+  const forceMock = document.getElementById("cfg_mock").checked;
+  try {
+    const r = await fetchJSON("/api/config", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({keys, force_mock: forceMock})});
+    state.config = r.config;
+    state.llmMode = r.config.force_mock ? "mock" : "live";
+    state.log = [r.msg, ...state.log].slice(0, 8);
+    renderConfig();
+    render();
+  } catch(e){ alert("保存失败：" + e.message); }
+}
+
+/* ---------- 角色增删 ---------- */
+function openCharEditor(){
+  if (state.running){ alert("请先点「⏸ 暂停」再增删角色"); return; }
+  const sel = document.getElementById("cf_camp");
+  sel.innerHTML = Object.keys(CAMP_COLORS).map(k => `<option value="${k}">${k}</option>`).join("");
+  ["cf_name","cf_model","cf_goals","cf_amb","cf_risk","cf_coop"].forEach(id => {
+    document.getElementById(id).value = "";
+  });
+  document.getElementById("charModal").classList.add("open");
+}
+function closeCharEditor(){ document.getElementById("charModal").classList.remove("open"); }
+async function saveChar(){
+  const body = {
+    name: document.getElementById("cf_name").value.trim(),
+    camp: document.getElementById("cf_camp").value,
+  };
+  const model = document.getElementById("cf_model").value.trim();
+  const goals = document.getElementById("cf_goals").value.trim();
+  if (model) body.model = model;
+  if (goals) body.goals = goals;
+  const p = {};
+  [["cf_amb","ambition"],["cf_risk","risk"],["cf_coop","cooperation"]].forEach(([id,k]) => {
+    const v = document.getElementById(id).value;
+    if (v !== "") p[k] = Number(v);
+  });
+  if (Object.keys(p).length) body.personality = p;
+  try {
+    const r = await fetchJSON("/api/characters", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(body)});
+    state.log = [r.msg, ...state.log].slice(0, 8);
+    state.summary = r.state; state.running = r.state.running; applyMeta(r.state);
+    closeCharEditor();
+    await refresh();
+  } catch(e){ alert("添加失败：" + e.message); }
+}
+async function delChar(name){
+  if (state.running){ alert("请先点「⏸ 暂停」再增删角色"); return; }
+  if (!confirm("确定删除角色 " + name + " 吗？\n其历史消息会保留，但角色将从世界中移除。")) return;
+  try {
+    const r = await fetchJSON("/api/characters/" + encodeURIComponent(name), {method:"DELETE"});
+    state.log = [r.msg, ...state.log].slice(0, 8);
+    if (state.selected === name) closeDrawer();
+    state.summary = r.state; state.running = r.state.running; applyMeta(r.state);
+    await refresh();
+  } catch(e){ alert("删除失败：" + e.message); }
+}
+
+function toggleMap(){ state.mapOpen = !state.mapOpen; render(); }
+
+window.toggleMap = toggleMap;
+window.openCatalog = openCatalog;
+window.closeCatalog = closeCatalog;
+window.saveCatalog = saveCatalog;
+window.resetCatalog = resetCatalog;
+window.addCatItem = addCatItem;
+window.delCatItem = delCatItem;
+window.toggleStepMode = toggleStepMode;
+window.stepNext = stepNext;
+window.openConfig = openConfig;
+window.closeConfig = closeConfig;
+window.saveConfig = saveConfig;
+window.openCharEditor = openCharEditor;
+window.closeCharEditor = closeCharEditor;
+window.saveChar = saveChar;
+window.delChar = delChar;
+window.ctrl = ctrl;
+window.showDetail = showDetail;
+window.closeDrawer = closeDrawer;
+window.setHistoryScope = setHistoryScope;
+window.__setFilter = function(f){ state.filter = f; render(); };
+
+(async function init(){
+  await loadState();
+  try { state.apCosts = await fetchJSON("/api/ap_costs"); } catch(e){ console.error(e); }
+  render();
+  connectWS();
+})();
+</script>
+</body>
+</html>

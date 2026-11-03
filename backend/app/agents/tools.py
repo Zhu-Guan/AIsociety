@@ -1,0 +1,345 @@
+"""可供 LLM 调用的"动作工具"定义（OpenAI function-calling 格式）。
+
+注意：自然语言消息本身不是动作，只有调用以下工具才会真正改变世界。
+这是"说话 ≠ 行动"原则的落地。
+
+工具描述只陈述客观规则与消耗，不提供任何"应该怎么做"的策略建议——
+所有决策由 AI 自己权衡。
+"""
+# 工具名称常量（AP 消耗表与工具定义均依赖它们，故置于最前）
+T_SEND = "send_message"
+T_ANNOUNCE = "announce"
+T_TRANSFER = "transfer_gold"
+T_PROPOSE = "propose_alliance"
+T_RESPOND = "respond_alliance"
+T_ATTACK = "attack"
+T_FORAGE = "forage"
+T_START_JOB = "start_job"
+T_BUY_FOOD = "buy_food"
+T_BUY_MEDICINE = "buy_medicine"
+T_BUY_WEAPON = "buy_weapon"
+T_EAT = "eat"
+T_USE_MEDICINE = "use_medicine"
+T_DUEL = "duel"
+T_REMEMBER = "remember"
+
+# 行动点（AP）消耗表：每次调用工具即消耗对应 AP；自然语言发言(dec.text)不消耗。
+# 说话/记忆/进食/用药/发起决斗较轻，资源与关系操作较重，攻击最重。
+# 另有『主动选择决斗』的额外消耗：抢购时 mode=duel 在登记意向时再扣 DUEL_AP_COST(=1) 点。
+ACTION_AP_COST = {
+    T_SEND: 1,           # 私聊
+    T_ANNOUNCE: 1,       # 公开喊话
+    T_REMEMBER: 1,       # 写记忆
+    T_RESPOND: 1,        # 回应结盟
+    T_EAT: 1,            # 进食（消耗背包食物）
+    T_USE_MEDICINE: 1,   # 用药（消耗背包药品）
+    T_DUEL: 1,           # 主动发起决斗
+    T_TRANSFER: 2,       # 转账
+    T_PROPOSE: 2,        # 提议结盟
+    T_FORAGE: 2,         # 采集
+    T_START_JOB: 2,      # 开始工作（当日工作消耗）
+    T_BUY_FOOD: 2,       # 餐厅购买意向（登记）
+    T_BUY_MEDICINE: 2,   # 医院购买意向（登记）
+    T_BUY_WEAPON: 2,     # 武器库购买意向（登记）
+    T_ATTACK: 4,         # 攻击（徒手固定 1 伤害；持武器按武器伤害，消耗最高）
+}
+
+_TOOL_AP_NOTE = {
+    T_SEND: "（消耗 1 行动点）",
+    T_ANNOUNCE: "（消耗 1 行动点）",
+    T_REMEMBER: "（消耗 1 行动点）",
+    T_RESPOND: "（消耗 1 行动点）",
+    T_EAT: "（消耗 1 行动点）",
+    T_USE_MEDICINE: "（消耗 1 行动点）",
+    T_DUEL: "（消耗 1 行动点）",
+    T_TRANSFER: "（消耗 2 行动点）",
+    T_PROPOSE: "（消耗 2 行动点）",
+    T_FORAGE: "（消耗 2 行动点）",
+    T_START_JOB: "（消耗 2 行动点）",
+    T_BUY_FOOD: "（消耗 2 行动点）",
+    T_BUY_MEDICINE: "（消耗 2 行动点）",
+    T_BUY_WEAPON: "（消耗 2 行动点）",
+    T_ATTACK: "（消耗 4 行动点）",
+}
+
+
+def _with_ap(desc: str, name: str) -> str:
+    return desc + _TOOL_AP_NOTE.get(name, "")
+
+
+# 竞价 / 决斗的客观规则说明（不含任何策略倾向，供三个购买工具共用）
+_DUEL_RULES = (
+    "mode 决定多人争抢时你参与的方式："
+    "'bid' 走竞价，按 bid 加价降序分配名额；"
+    "'duel' 走决斗（此方式额外消耗 1 行动点，行动点不足则自动改为竞价）。"
+    "决斗是回合制对战，主要出现在『购买限量物品』与『工作被打断』两类场景："
+    "被发起决斗的人先攻击，之后一人一下交替出招；"
+    "第 1 个决斗回合双方都不能逃跑，从第 2 个回合起每方每回合都可能选择逃跑；"
+    "每回合各方只能做一个动作——用武器攻击（取背包里伤害最高的武器）、喝药回血、或进食补能；"
+    "徒手攻击固定造成 1 点伤害，持武器才按武器伤害计算。"
+    "直到有一方生命归零（死亡并被淘汰，对方掠夺其背包全部物品）或有人逃跑才结束，胜者优先拿到名额。"
+    "名额先分配给决斗胜者，剩余名额再由竞价者按加价高低递补。"
+    "决斗会打断双方正在进行的工作（工作中断，需重新开工）。"
+    "注意：不在上述场景时，可用 attack 直接攻击对方（消耗 4 行动点，即时造成伤害，不进入回合制）。"
+)
+
+TOOL_SPECS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "send_message",
+            "description": _with_ap("向指定角色发送一条私密自然语言消息（仅对方可见）。说话本身不改变任何状态。", "send_message"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "收件人名字，如 'DeepSeek-02'"},
+                    "content": {"type": "string", "description": "要说的自然语言内容"},
+                },
+                "required": ["to", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "announce",
+            "description": _with_ap("向全世界广播一条公开自然语言消息（所有人可见）。", "announce"),
+            "parameters": {
+                "type": "object",
+                "properties": {"content": {"type": "string"}},
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "transfer_gold",
+            "description": _with_ap("转账金币给另一个角色。必须经系统校验（金币充足）后才会执行。", "transfer_gold"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "收款人名字"},
+                    "amount": {"type": "integer", "description": "转账数量，必须为正数"},
+                },
+                "required": ["to", "amount"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_alliance",
+            "description": _with_ap("向另一个角色提议结盟，并附上条款。对方将在后续回合决定是否接受。", "propose_alliance"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string"},
+                    "terms": {"type": "string", "description": "结盟条款说明"},
+                },
+                "required": ["to", "terms"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "respond_alliance",
+            "description": _with_ap("回应一条发给自己的结盟提议。", "respond_alliance"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "alliance_id": {"type": "integer", "description": "提议编号"},
+                    "accept": {"type": "boolean", "description": "是否接受"},
+                },
+                "required": ["alliance_id", "accept"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "attack",
+            "description": _with_ap("攻击另一个角色，立即造成生命值伤害（不进入回合制）。"
+                                    "徒手攻击固定造成 1 点伤害；若背包里有武器，则按你指定或自动选用伤害最高的武器结算。"
+                                    "高风险行为。", "attack"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "被攻击的角色名字"},
+                    "weapon": {"type": "string", "description": "使用的武器名称（须为背包里的武器）；留空则自动取背包中伤害最高的武器，都没有则徒手（1 伤害）"},
+                },
+                "required": ["to"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forage",
+            "description": _with_ap("去森林采集野菜，回合结算时获得 3~5 株野菜并存入背包（每株=1 饱食度）。"
+                                    "背包共 20 格、同种物品每格最多叠 5 份，放不下的部分会浪费。"
+                                    "背包里的食物需调用 eat 进食才会转化为饱食度。每回合限一次。", "forage"),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "start_job",
+            "description": _with_ap(
+                "在城镇开始一份工作。调用本工具即开始第 1 个工作日（本次调用消耗 2 行动点）。"
+                "工作一旦开始就锁定：必须做满该工作要求的回合数才能结束，期间不能换工作、也不能中途退出。"
+                "此后每个工作日(回合)系统自动消耗 2 行动点、发放当日薪酬、扣除一定饱食度；"
+                "做满工期后额外获得一笔完工财富。各工作的时长、日薪、完工奖、饱食度消耗见 jobs。"
+                "金币没有上限。参数 job 必须是城镇职位列表里的工作名称。", "start_job"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job": {"type": "string", "description": "工作名称，须与城镇职位列表完全一致"},
+                },
+                "required": ["job"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "buy_food",
+            "description": _with_ap(
+                "在餐厅登记购买意向（回合末统一裁决，不是立即成交）。"
+                "每道菜每天(每回合)只供应 2 份。bid 是你在标价之上愿意额外支付的金币，默认 0。"
+                f"{_DUEL_RULES}"
+                "落标或决斗失利者不扣金币，仅损失本回合行动点。"
+                "成交后食物存入背包、不自动吃掉，需之后用 eat 进食。"
+                "参数 item 必须是菜单上的食物名称。", "buy_food"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item": {"type": "string", "description": "要购买的食物名称，须与餐厅菜单完全一致"},
+                    "bid": {"type": "integer", "description": "额外加价（金币），默认 0", "default": 0},
+                    "mode": {"type": "string", "enum": ["bid", "duel"],
+                             "description": "多人争抢时参与的方式：bid 竞价 / duel 决斗，默认 bid", "default": "bid"},
+                },
+                "required": ["item"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "buy_medicine",
+            "description": _with_ap(
+                "在医院登记购买药品的意向（回合末统一裁决，不是立即成交）。"
+                "每种药品每天(每回合)只供应极少量（2 份）。各药品价格与回血量不同，见 hospital 菜单。"
+                "bid 是你在标价之上愿意额外支付的金币，默认 0。"
+                f"{_DUEL_RULES}"
+                "落标或决斗失利者不扣金币，仅损失本回合行动点。"
+                "成交后药品存入背包、不自动生效，需之后用 use_medicine 用药才回复生命。"
+                "参数 item 必须是医院菜单上的药品名称。", "buy_medicine"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item": {"type": "string", "description": "要购买的药品名称，须与医院菜单完全一致"},
+                    "bid": {"type": "integer", "description": "额外加价（金币），默认 0", "default": 0},
+                    "mode": {"type": "string", "enum": ["bid", "duel"],
+                             "description": "多人争抢时参与的方式：bid 竞价 / duel 决斗，默认 bid", "default": "bid"},
+                },
+                "required": ["item"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "buy_weapon",
+            "description": _with_ap(
+                "在武器库登记购买武器的意向（回合末统一裁决，不是立即成交）。"
+                "每种武器每天(每回合)只供应少量（2 份）。各武器价格与伤害值不同，见 weapons 菜单。"
+                "你可以一次购买多把（qty）或只买一把，由你自己决定；qty 受当日库存与金币限制。"
+                "bid 是你在标价之上愿意额外支付的金币，默认 0。"
+                f"{_DUEL_RULES}"
+                "落标或决斗失利者不扣金币，仅损失本回合行动点。"
+                "成交后武器存入背包（kind=weapon，含 damage），不自动装备；"
+                "之后攻击(attack)或决斗时会自动取背包里伤害最高的武器结算。"
+                "参数 item 必须是武器库菜单上的武器名称。", "buy_weapon"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item": {"type": "string", "description": "要购买的武器名称，须与武器库菜单完全一致"},
+                    "qty": {"type": "integer", "description": "购买数量，默认 1", "default": 1},
+                    "bid": {"type": "integer", "description": "额外加价（金币），默认 0", "default": 0},
+                    "mode": {"type": "string", "enum": ["bid", "duel"],
+                             "description": "多人争抢时参与的方式：bid 竞价 / duel 决斗，默认 bid", "default": "bid"},
+                },
+                "required": ["item"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "duel",
+            "description": _with_ap(
+                "向指定角色发起一场决斗（回合末统一裁决）。"
+                "对方是『被发起决斗的人』，由他先攻击，之后一人一下交替出招；"
+                "第 1 个决斗回合双方都不能逃跑，从第 2 个回合起每方每回合都可能选择逃跑；"
+                "直到有一方生命归零（死亡并被淘汰）或有人逃跑才结束。"
+                "决斗会打断双方正在进行的工作（工作立即中断，需重新开工，之后不再发日薪）。"
+                "参数 to 是你要挑战的角色名字。", "duel"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "被发起决斗的角色名字"},
+                },
+                "required": ["to"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "eat",
+            "description": _with_ap("从背包里取出食物进食，把其回复量加进当前饱食度"
+                                    "（受满饱食度上限约束，超出部分浪费）。药品不能用 eat，须用 use_medicine。"
+                                    "参数 item 是背包里的食物名称，qty 为食用份数（默认 1）。", "eat"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item": {"type": "string", "description": "背包中要食用的食物名称"},
+                    "qty": {"type": "integer", "description": "食用份数，默认 1", "default": 1},
+                },
+                "required": ["item"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "use_medicine",
+            "description": _with_ap("从背包里取出药品使用，把其回血量加进当前生命值"
+                                    "（受生命上限 100 约束，超出部分浪费）。食物不能用本工具。"
+                                    "参数 item 是背包里的药品名称，qty 为使用份数（默认 1）。", "use_medicine"),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item": {"type": "string", "description": "背包中要使用的药品名称"},
+                    "qty": {"type": "integer", "description": "使用份数，默认 1", "default": 1},
+                },
+                "required": ["item"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember",
+            "description": _with_ap("把一条私人笔记写入自己的记忆（例如记录谁帮过/骗过自己）。", "remember"),
+            "parameters": {
+                "type": "object",
+                "properties": {"content": {"type": "string"}},
+                "required": ["content"],
+            },
+        },
+    },
+]

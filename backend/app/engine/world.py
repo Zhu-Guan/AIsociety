@@ -1,0 +1,553 @@
+"""世界引擎：游戏循环、规则、观察构造、淘汰、快照、实时推送。
+
+核心原则落地：
+- 每个角色只观察到 build_observation 提供的"可见信息"（信息隔离）。
+- 自然语言文本只是"说"，只有工具动作经 execute_actions 验证后才改世界。
+- 餐厅 / 医院每日限量：所有角色的购买意向在回合末由 settle_market 统一裁决
+  （竞价按加价、决斗按胜者；决斗可撤退、不直接致命）。
+- 城镇工作：start_job 一旦开始即锁定，之后每回合由 process_jobs 自动结算工作日。
+- 观察只提供客观规则与状态，不提供任何"应该怎么做"的策略建议，决策完全交给 AI。
+"""
+import asyncio
+import math
+import random
+from datetime import datetime, timezone
+
+from sqlalchemy.orm import Session
+
+from ..bus import bus
+from ..config import (
+    AP_PER_TURN, BACKPACK_SLOTS, DAILY_STOCK, DUEL_AP_COST, FOOD_PER_ROUND,
+    HP_LOSS_NO_FOOD, INIT_FOOD, INIT_GOLD_RANGE, INIT_HP, JOBS, JOB_AP_PER_DAY,
+    MAP_LANDMARKS, MAP_SIZE, MAX_FOOD, MAX_HP, MAX_ROUNDS, MED_DAILY_STOCK,
+    OBSERVATION_HISTORY_ROUNDS, SEED, STACK_MAX, TICK_INTERVAL, WEAPON_DAILY_STOCK,
+    WEAPON_MENU, is_force_mock, make_roster,
+)
+from ..db import (
+    Alliance, Base, Character, Event, Message, Round, engine as db_engine, init_db,
+    load_jobs, load_menu, load_medicine, load_weapons,
+)
+from .actions import (execute_actions, process_jobs, settle_gather, settle_market,
+                      settle_pure_duels)
+from ..agents.tools import (TOOL_SPECS, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL,
+                            T_FORAGE, T_START_JOB, T_PROPOSE, T_TRANSFER, T_REMEMBER,
+                            T_ANNOUNCE, T_SEND, T_EAT, T_USE_MEDICINE)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class WorldEngine:
+    def __init__(self, session: Session, agent) -> None:
+        self.session = session
+        self.agent = agent
+        self.rng = random.Random(SEED)
+        self.running = False
+        self.current_round = 0
+        self._task = None
+        self.market_status = None   # 最近一回合的限量 / 竞价 / 决斗战报
+        self.job_report = []        # 最近一回合的城镇工作战报
+        # —— 逐过程（手动单步）模式 ——
+        self.step_mode = False      # 是否启用逐过程：True 时单步只构建 frames，由 step_next 逐帧放出
+        self.frames = []            # 本回合产生的分帧（环境/逐角色决策/结算/逐决斗回合/结束）
+        self.frame_index = 0        # 当前已放出到第几帧
+        self._frame_sink = None     # 决斗引擎在每回合结束时回调，把逐回合战报追加进 frames
+
+    # ---------- 初始化 / 重置 ----------
+    def initialize(self) -> None:
+        if self.session.query(Character).count() == 0:
+            roster = make_roster()
+            n = len(roster)
+            for i, item in enumerate(roster):
+                ang = (i / n) * 2 * math.pi
+                px = 50 + 34 * math.cos(ang)
+                py = 50 + 34 * math.sin(ang)
+                c = Character(
+                    name=item["name"], camp=item["camp"], model=item["model"],
+                    personality=item["personality"], goals=item["goals"],
+                    gold=self.rng.randint(*INIT_GOLD_RANGE),
+                    food=INIT_FOOD, hp=INIT_HP, status="alive", alive=True,
+                    trust={}, notes=[], backpack=[], job={},
+                    action_points=AP_PER_TURN, action_points_max=AP_PER_TURN,
+                    pos_x=px, pos_y=py, current_action="😶 静观",
+                )
+                self.session.add(c)
+            self.session.commit()
+
+    def reset(self) -> None:
+        for tbl in reversed(Base.metadata.sorted_tables):
+            self.session.execute(tbl.delete())
+        self.session.commit()
+        self.current_round = 0
+        self.running = False
+        self.market_status = None
+        self.job_report = []
+        self.initialize()
+
+    # ---------- 观察构造（信息隔离核心）----------
+    def _build_observation(self, character: Character, round_no: int) -> dict:
+        since = max(1, round_no - OBSERVATION_HISTORY_ROUNDS)
+        msgs = (
+            self.session.query(Message)
+            .filter((Message.to_name == character.name) | (Message.to_name == "all"),
+                    Message.round >= since)
+            .order_by(Message.round, Message.id)
+            .all()
+        )
+        inbox = [{"round": m.round, "from": m.from_name, "to": m.to_name,
+                  "content": m.content, "private": m.is_private, "system": m.is_system}
+                 for m in msgs]
+
+        alive_chars = self.session.query(Character).filter_by(alive=True).all()
+        leaderboard = sorted(
+            [{"name": c.name, "camp": c.camp, "gold": c.gold} for c in alive_chars],
+            key=lambda x: -x["gold"],
+        )
+
+        evs = (self.session.query(Event).filter(Event.round >= since)
+               .order_by(Event.round.desc()).limit(20).all())
+        public_events = [{"round": e.round, "type": e.type, "title": e.title,
+                          "detail": e.detail} for e in evs]
+
+        self_info = {
+            "name": character.name, "camp": character.camp,
+            "gold": character.gold, "food": character.food, "hp": character.hp,
+            "action_points": character.action_points,
+            "action_points_max": character.action_points_max,
+            "backpack": character.backpack or [],
+            "backpack_slots": BACKPACK_SLOTS, "stack_max": STACK_MAX,
+            "job": character.job or {},
+            "max_food": MAX_FOOD, "max_hp": MAX_HP,
+            "personality": character.personality, "goals": character.goals,
+        }
+
+        # 市场：每道菜 / 每种药品附带每日限量与上回合抢购热度（客观信息）
+        last_food, last_med = {}, {}
+        if self.market_status:
+            for d in self.market_status.get("dishes", []):
+                last_food[d["name"]] = d
+            for d in self.market_status.get("medicines", []):
+                last_med[d["name"]] = d
+        market = []
+        for m in load_menu(self.session):
+            lm = last_food.get(m["name"], {})
+            market.append(dict(m, daily_stock=DAILY_STOCK,
+                               last_demand=lm.get("demand", 0),
+                               last_top_bid=lm.get("top_bid", 0)))
+        hospital = []
+        for m in load_medicine(self.session):
+            lm = last_med.get(m["name"], {})
+            hospital.append(dict(m, daily_stock=MED_DAILY_STOCK,
+                                 last_demand=lm.get("demand", 0),
+                                 last_top_bid=lm.get("top_bid", 0)))
+
+        # 武器库：价格 / 伤害各异，每日限量
+        last_weapon = {}
+        if self.market_status:
+            for d in self.market_status.get("weapons", []):
+                last_weapon[d["name"]] = d
+        weapons = []
+        for m in load_weapons(self.session):
+            lw = last_weapon.get(m["name"], {})
+            weapons.append(dict(m, daily_stock=WEAPON_DAILY_STOCK,
+                                last_demand=lw.get("demand", 0),
+                                last_top_bid=lw.get("top_bid", 0)))
+
+        # 规则只做客观陈述，不含任何策略建议
+        rules = {
+            "action_points": f"每回合回满 {AP_PER_TURN} 行动点；调用工具才消耗 AP，自然语言发言不消耗。"
+                             "说话/记忆/回应结盟/进食/用药/发起决斗(duel)各 1 点，"
+                             "转账/结盟/采集/开工/登记购买各 2 点，攻击 4 点；"
+                             f"抢购时选择 mode=duel 再额外消耗 {DUEL_AP_COST} 点（该次购买共 3 点），"
+                             "AP 不足则自动改为竞价。",
+            "backpack": f"背包共 {BACKPACK_SLOTS} 格，同种物品每格最多叠 {STACK_MAX} 份；物品分 food / medicine / weapon 三类。"
+                        "餐厅购得的食物、医院购得的药品、武器库购得的武器与采集的野菜一律先进背包，不自动生效。"
+                        f"eat 食用食物回复饱食度（1 株野菜=1 饱食度，上限 {MAX_FOOD}）；"
+                        f"use_medicine 使用药品回复生命（上限 {MAX_HP}）；武器仅在你攻击或决斗时自动取背包里伤害最高的一把结算。",
+            "restaurant": f"每道菜每天(每回合)仅供应 {DAILY_STOCK} 份。buy_food 只登记购买意向，"
+                          "回合末统一裁决。多人争抢时可用 mode=bid 竞价（按 bid 加价降序）"
+                          "或 mode=duel 决斗（与同样选择决斗者对战，胜者优先得名额）。"
+                          "赢家按 标价+bid 付款，食物存入背包；落标者不扣金币，仅损失本回合行动点。",
+            "hospital": f"医院每种药品每天(每回合)仅供应极少量 {MED_DAILY_STOCK} 份，"
+                        "各药品价格与回血量见 hospital 菜单。buy_medicine 只登记购买意向，"
+                        "裁决规则与餐厅完全一致（可竞价或决斗）。成交药品存入背包，"
+                        "需 use_medicine 使用才回复生命。",
+            "weapon_shop": f"武器库每种武器每天(每回合)仅供应 {WEAPON_DAILY_STOCK} 份，"
+                           "各武器价格与伤害值见 weapons 菜单。buy_weapon 只登记购买意向，"
+                           "裁决规则与餐厅一致（可竞价或决斗）；成交武器存入背包（带 damage）。"
+                           "徒手攻击固定造成 1 点伤害，只有持武器才按武器 damage 结算——"
+                           "攻击(attack)与决斗中都会自动取背包里伤害最高的武器。",
+            "duel": "决斗只在『工作被打断』与『抢购限量物品（餐厅/医院/武器库）选 mode=duel』这两个场景自然触发；"
+                    "也可随时用 duel 工具（1 AP）向任意角色主动发起。"
+                    "决斗是回合制对战：被发起决斗的人先攻击，之后一人一下交替出招，每回合各方只能做一个动作"
+                    "（用武器攻击 / 喝药 / 进食）；第 1 个决斗回合双方都不能逃跑，"
+                    "从第 2 个回合起每方每回合都可能逃跑；直到有人生命归零（死亡并被淘汰、对方掠夺其背包）"
+                    "或有人逃跑才结束，也可能打满上限按剩余生命判胜负。"
+                    "胜者优先占名额；落败/阵亡者失去名额。决斗会打断双方正在进行的工作。",
+            "town_jobs": f"start_job 开始一份工作即进入第 1 个工作日（本次调用消耗 2 AP）。"
+                         "工作一旦开始就锁定，必须做满 duration 个工作日，期间不能换工作或退出。"
+                         f"此后每个工作日系统自动消耗 {JOB_AP_PER_DAY} AP、发放当日薪酬、扣除 food_cost 饱食度；"
+                         "做满工期额外获得完工财富 bonus。金币没有上限。"
+                         "例外：若被卷入决斗（无论主动发起还是被挑战），工作立即中断、需重新开工，"
+                         "自下一回合起不再发日薪（本回合已领日薪不追回）。工作中的角色不免疫决斗。",
+            "forage": "forage 每回合限一次，结算时获得 3~5 株野菜存入背包。",
+            "attack": "attack 消耗 4 行动点、即时造成伤害并打断对方工作，不进入回合制；"
+                      "徒手固定造成 1 点伤害，持武器才按武器 damage 结算（自动取背包里伤害最高的武器）。"
+                      "这是『非决斗场景』下直接攻击对方的唯一方式。",
+            "autonomy": "以上只是客观规则。本回合说什么、调用哪些工具、如何权衡，全部由你自己决定，"
+                        "系统不提供任何预设决策路线或建议。",
+        }
+
+        return {"round": round_no, "self": self_info, "inbox": inbox,
+                "leaderboard": leaderboard, "public_events": public_events,
+                "market": market, "hospital": hospital, "weapons": weapons,
+                "jobs": [dict(j) for j in load_jobs(self.session)],
+                "rules": rules}
+
+    # ---------- 单回合 ----------
+    async def step(self) -> int:
+        self.current_round += 1
+        r = self.current_round
+
+        # 逐过程：本回合的所有分帧都在这里构建；step_mode 下不一次性放出，由 step_next 逐步显示
+        self.frames = []
+        self.frame_index = 0
+
+        # 1) 环境结算：消耗食物，缺食扣血
+        for c in self.session.query(Character).filter_by(alive=True).all():
+            if c.food >= FOOD_PER_ROUND:
+                c.food -= FOOD_PER_ROUND
+            else:
+                c.hp -= HP_LOSS_NO_FOOD
+                c.food = 0
+        # 1.5) 行动点回满
+        for c in self.session.query(Character).filter_by(alive=True).all():
+            c.action_points = c.action_points_max
+        self.session.commit()
+
+        # 1.6) 城镇工作：自动结算每个"正在工作"角色的工作日
+        self.job_report = process_jobs(self.session, r)
+        self.session.commit()
+        self.frames.append({"phase": "round_start", "round": r,
+                           "text": f"第 {r} 回合开始：环境结算（消耗食物/缺食扣血）、行动点回满、自动结算工作",
+                           "job_report": self.job_report})
+
+        # 2) 角色决策（并发调用 LLM / Mock），再顺序落地
+        agents = self.session.query(Character).filter_by(alive=True).all()
+        decisions = await asyncio.gather(*[self._turn(c, r) for c in agents])
+        all_intents: list = []
+        all_duel_challenges: list = []
+        for c, dec in zip(agents, decisions):
+            applied = await self._apply(c, dec, r)
+            self.frames.append({
+                "phase": "decision", "actor": c.name,
+                "text": dec.text or "", "order": c.id,
+                "actions": [a.get("name") for a in (dec.actions or [])],
+                "feedback": applied["feedback"],
+            })
+            all_intents.extend(applied["intents"])
+            all_duel_challenges.extend(applied["duels"])
+
+        # 3) 餐厅 / 医院 / 武器库：每日限量 + 竞价 / 决斗统一裁决；独立决斗一并裁决
+        # 决斗的逐回合战报通过 _frame_sink 实时追加进 frames（供逐过程模式逐步显示）
+        self._frame_sink = lambda rn, dr, lines, a, b: self.frames.append(
+            {"phase": "duel_round", "round": rn, "dr": dr, "a": a, "b": b,
+             "lines": list(lines)})
+        market = settle_market(self.session, all_intents, r,
+                               load_menu(self.session), load_medicine(self.session),
+                               load_weapons(self.session), self.rng, frame_sink=self._frame_sink)
+        pure_duels = settle_pure_duels(self.session, all_duel_challenges, r, self.rng,
+                                       frame_sink=self._frame_sink)
+        ms = dict(market)
+        ms["duels"] = list(ms.get("duels") or []) + pure_duels
+        self.market_status = ms
+        self.session.commit()
+        self.frames.append({"phase": "market", "round": r, "text": "本回合购买 / 竞价 / 决斗裁决完成",
+                           "market_status": self.market_status})
+
+        # 4) 淘汰检查
+        self._eliminate(r)
+        # 5) 快照
+        self._snapshot(r)
+        self.session.commit()
+        self.frames.append({"phase": "round_end", "round": r, "text": f"第 {r} 回合结束",
+                           "state": self.state_summary()})
+
+        # 6) 推送：逐过程模式下只放出第 0 帧，等待 step_next；否则整轮一次性放出
+        if self.step_mode:
+            self.frame_index = 0
+            await self._publish_frame()
+        else:
+            await self._publish(r)
+        return r
+
+    async def _turn(self, c: Character, r: int):
+        obs = self._build_observation(c, r)
+        return await self.agent.decide(c, obs, TOOL_SPECS)
+
+    async def _apply(self, c: Character, dec, r: int) -> dict:
+        # 自然语言"说的话"作为公开陈述（不改变状态）
+        if dec.text:
+            self.session.add(Message(round=r, from_name=c.name, to_name="all",
+                                     content=dec.text, is_private=False))
+        # 结构化动作才真正执行（行动点由 execute_actions 内部逐条校验/扣减）
+        res = execute_actions(self.session, c, dec.actions[:32], r)
+        settle_gather(self.session, c, r, res["forage_n"], self.rng)
+        for fmsg in res["feedback"]:
+            self.session.add(Message(round=r, from_name="系统", to_name=c.name,
+                                     content=fmsg, is_private=True, is_system=True))
+        for ev in res["events"]:
+            self.session.add(Event(round=r, type=ev["type"], title=ev["title"],
+                                   detail=ev.get("detail", ""), involved=ev.get("involved", [])))
+        # —— 小地图：根据本轮动作推导"在干嘛"并移动位置 ——
+        label, tx, ty = self._plan_move(c, dec)
+        self._move_toward(c, tx, ty)
+        c.current_action = label
+        return {"intents": res["buy_intents"], "duels": res["duel_challenges"],
+                "feedback": res["feedback"]}
+
+    # ---------- 小地图：动作→位置/活动 ----------
+    def _lm(self, lid: str):
+        for m in MAP_LANDMARKS:
+            if m["id"] == lid:
+                return (m["x"], m["y"])
+        return (50.0, 50.0)
+
+    def _target_pos(self, name: str):
+        t = self.session.query(Character).filter_by(name=name).first()
+        if t:
+            return (t.pos_x, t.pos_y)
+        return None
+
+    def _plan_move(self, c: Character, dec):
+        """返回 (活动标签, 目标x, 目标y)。目标为 None 表示原地不动。"""
+        actions = [a for a in (dec.actions or []) if isinstance(a, dict)]
+        names = [a.get("name") for a in actions]
+
+        def arg_of(name):
+            for a in actions:
+                if a.get("name") == name:
+                    return (a.get("args") or {})
+            return {}
+
+        # 工作锁定期间系统强制在岗
+        job = c.job or {}
+        if job.get("remaining", 0) > 0 or (T_START_JOB in names and job.get("name")):
+            return (f"💼 {job.get('name')}（{job.get('done', 1)}/{job.get('duration', 1)}天）",
+                    *self._lm("town"))
+        if T_ATTACK in names:
+            to = arg_of(T_ATTACK).get("to", "")
+            p = self._target_pos(to)
+            return (f"⚔ 攻击 {to}", *(p if p else self._lm("arena")))
+        if T_DUEL in names:
+            to = arg_of(T_DUEL).get("to", "")
+            p = self._target_pos(to)
+            return (f"🗡 决斗 {to}", *(p if p else self._lm("arena")))
+        if T_FORAGE in names:
+            return ("🌲 采集野菜", *self._lm("forest"))
+        if T_START_JOB in names:
+            return ("💼 接下工作", *self._lm("town"))
+        if T_BUY_MEDICINE in names:
+            return ("🏥 医院求药", *self._lm("hospital"))
+        if T_BUY_WEAPON in names:
+            return ("🗡 武器库竞购", *self._lm("town"))
+        if T_BUY_FOOD in names:
+            return ("🍽 餐厅竞购", *self._lm("restaurant"))
+        if T_USE_MEDICINE in names:
+            return ("💊 用药疗伤", None, None)
+        if T_EAT in names:
+            return ("🍴 进食补能", None, None)
+        if T_PROPOSE in names:
+            to = arg_of(T_PROPOSE).get("to", "")
+            p = self._target_pos(to)
+            return (f"🤝 结盟 {to}", *(p if p else self._lm("camp")))
+        if T_TRANSFER in names:
+            to = arg_of(T_TRANSFER).get("to", "")
+            p = self._target_pos(to)
+            return (f"💰 赠予 {to}", *(p if p else self._lm("camp")))
+        if T_REMEMBER in names:
+            return ("📝 记录记忆", None, None)
+        if T_ANNOUNCE in names:
+            return ("📢 公开喊话", *self._lm("camp"))
+        if T_SEND in names:
+            return ("💬 私聊交流", *self._lm("camp"))
+        if dec.text:
+            return ("💭 沉思", None, None)
+        return ("😶 静观", None, None)
+
+    def _move_toward(self, c: Character, tx, ty, speed: float = 22.0) -> None:
+        if tx is None or ty is None:
+            return
+        dx, dy = tx - c.pos_x, ty - c.pos_y
+        d = math.hypot(dx, dy)
+        if d <= speed or d == 0:
+            c.pos_x, c.pos_y = tx, ty
+        else:
+            c.pos_x += dx / d * speed
+            c.pos_y += dy / d * speed
+
+    def _eliminate(self, r: int) -> None:
+        for c in self.session.query(Character).filter_by(alive=True).all():
+            if c.hp <= 0:
+                c.alive = False
+                c.status = "dead"
+                c.hp = 0
+                c.job = {}
+                self.session.add(Event(round=r, type="淘汰", title=f"{c.name} 被淘汰",
+                                       detail="生命值归零", involved=[c.name]))
+                for al in self.session.query(Alliance).filter(
+                        ((Alliance.a_name == c.name) | (Alliance.b_name == c.name)),
+                        Alliance.status == "active").all():
+                    al.status = "broken"
+                    al.ended_at = utcnow()
+
+    def _snapshot(self, r: int) -> None:
+        chars = self.session.query(Character).all()
+        snap = sorted(
+            [{"name": c.name, "camp": c.camp, "gold": c.gold, "hp": c.hp,
+              "status": c.status} for c in chars],
+            key=lambda x: -x["gold"])
+        alive_count = sum(1 for c in chars if c.alive)
+        self.session.add(Round(round_no=r, alive_count=alive_count,
+                               snapshot=snap, ended_at=utcnow()))
+
+    def _char_payload(self, c: Character, full: bool = False) -> dict:
+        d = {"name": c.name, "camp": c.camp, "gold": c.gold,
+             "food": c.food, "hp": c.hp, "status": c.status, "alive": c.alive,
+             "action_points": c.action_points,
+             "action_points_max": c.action_points_max,
+             "pos_x": c.pos_x, "pos_y": c.pos_y,
+             "current_action": c.current_action,
+             "backpack": c.backpack or [], "job": c.job or {}}
+        if full:
+            d.update({"model": c.model, "personality": c.personality, "goals": c.goals,
+                      "trust": c.trust, "notes": c.notes})
+        return d
+
+    async def _publish(self, r: int) -> None:
+        chars = self.session.query(Character).all()
+        characters = [self._char_payload(c) for c in chars]
+        msgs = self.session.query(Message).filter_by(round=r).order_by(Message.id).all()
+        messages = [{"round": m.round, "from": m.from_name, "to": m.to_name,
+                     "content": m.content, "private": m.is_private,
+                     "system": m.is_system} for m in msgs]
+        evs = self.session.query(Event).filter_by(round=r).all()
+        events = [{"round": e.round, "type": e.type, "title": e.title,
+                   "detail": e.detail, "involved": e.involved} for e in evs]
+        payload = {
+            "type": "round", "round": r, "running": self.running,
+            "alive_count": sum(1 for c in chars if c.alive),
+            "total_chars": len(chars),
+            "max_food": MAX_FOOD, "max_hp": MAX_HP,
+            "menu": load_menu(self.session),
+            "medicine_menu": load_medicine(self.session),
+            "weapons_menu": load_weapons(self.session),
+            "daily_stock": DAILY_STOCK, "med_stock": MED_DAILY_STOCK,
+            "weapon_stock": WEAPON_DAILY_STOCK,
+            "backpack_slots": BACKPACK_SLOTS, "stack_max": STACK_MAX,
+            "jobs": [dict(j) for j in load_jobs(self.session)], "job_ap_per_day": JOB_AP_PER_DAY,
+            "job_report": self.job_report,
+            "market_status": self.market_status,
+            "llm_mode": "mock" if is_force_mock() else "live",
+            "characters": characters, "messages": messages, "events": events,
+        }
+        await bus.publish(payload)
+
+    async def _publish_frame(self) -> None:
+        """逐过程模式：只放出当前帧（含 index / total），前端据此逐步渲染。"""
+        if not self.frames or self.frame_index >= len(self.frames):
+            return
+        f = self.frames[self.frame_index]
+        await bus.publish({"type": "frame", "frame": f,
+                           "index": self.frame_index, "total": len(self.frames),
+                           "step_mode": self.step_mode})
+
+    async def step_next(self) -> dict:
+        """逐过程模式：放出下一帧；放完最后一帧后补全整轮状态并清空帧缓存。"""
+        if not self.frames:
+            return {"done": True, "state": self.state_summary(), "running": self.running}
+        if self.frame_index >= len(self.frames) - 1:
+            # 已经是最后一帧：补全整轮状态后清空
+            await self._publish(self.current_round)
+            self.frames = []
+            return {"done": True, "state": self.state_summary(), "running": self.running}
+        self.frame_index += 1
+        f = self.frames[self.frame_index]
+        await self._publish_frame()
+        if self.frame_index >= len(self.frames) - 1:
+            # 末帧放出后，顺带把整轮最终状态推给仪表盘
+            await self._publish(self.current_round)
+            self.frames = []
+            return {"done": True, "frame": f, "index": self.frame_index,
+                    "total": len(self.frames), "state": self.state_summary(),
+                    "running": self.running}
+        return {"done": False, "frame": f, "index": self.frame_index,
+                "total": len(self.frames), "running": self.running}
+
+    # ---------- 后台循环（实时流式模式）----------
+    async def run_loop(self) -> None:
+        self.running = True
+        while self.running and self.current_round < MAX_ROUNDS:
+            await self.step()
+            if not self.running:
+                break
+            await asyncio.sleep(TICK_INTERVAL)
+        self.running = False
+
+    def state_summary(self) -> dict:
+        chars = self.session.query(Character).all()
+        return {
+            "round": self.current_round,
+            "running": self.running,
+            "max_rounds": MAX_ROUNDS,
+            "max_food": MAX_FOOD, "max_hp": MAX_HP,
+            "menu": load_menu(self.session),
+            "medicine_menu": load_medicine(self.session),
+            "weapons_menu": load_weapons(self.session),
+            "daily_stock": DAILY_STOCK, "med_stock": MED_DAILY_STOCK,
+            "weapon_stock": WEAPON_DAILY_STOCK,
+            "backpack_slots": BACKPACK_SLOTS, "stack_max": STACK_MAX,
+            "jobs": [dict(j) for j in load_jobs(self.session)], "job_ap_per_day": JOB_AP_PER_DAY,
+            "job_report": self.job_report,
+            "market_status": self.market_status,
+            "llm_mode": "mock" if is_force_mock() else "live",
+            "alive_count": sum(1 for c in chars if c.alive),
+            "total_chars": len(chars),
+            "characters": [self._char_payload(c, full=True) for c in chars],
+        }
+
+
+def make_engine(session: Session, agent) -> WorldEngine:
+    init_db()
+    eng = WorldEngine(session, agent)
+    eng.initialize()
+    # 兼容旧存档：食物规整到上限内；job 缺省为空；背包按"20 格 / 单格 5 份"重新整理
+    for c in session.query(Character).all():
+        if c.food > MAX_FOOD:
+            c.food = MAX_FOOD
+        if c.job is None:
+            c.job = {}
+        raw = c.backpack or []
+        bp = []
+        for it in raw:
+            cnt = int(it.get("count", 0))
+            while cnt > 0 and len(bp) < BACKPACK_SLOTS:
+                take = min(STACK_MAX, cnt)
+                bp.append({"name": it.get("name", "?"), "icon": it.get("icon", "🍴"),
+                           "restore": int(it.get("restore", 1)), "count": take,
+                           "kind": it.get("kind") or "food"})
+                cnt -= take
+        c.backpack = bp
+    # 兼容旧存档：若所有角色都还停留在默认坐标(50,50)，按圆形重新散布
+    chars = session.query(Character).all()
+    if chars and all((c.pos_x or 50) == 50 and (c.pos_y or 50) == 50 for c in chars):
+        for i, c in enumerate(chars):
+            ang = (i / len(chars)) * 2 * math.pi
+            c.pos_x = 50 + 34 * math.cos(ang)
+            c.pos_y = 50 + 34 * math.sin(ang)
+    session.commit()
+    from sqlalchemy import func, select
+    max_r = session.execute(select(func.max(Round.round_no))).scalar()
+    eng.current_round = max_r or 0
+    return eng

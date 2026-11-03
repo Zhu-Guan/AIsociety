@@ -1,0 +1,575 @@
+"""REST 控制 + 查询接口 + WebSocket 实时推送。"""
+import asyncio
+import os
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+
+from .bus import bus
+from .db import Alliance, Character, Event, Message, Round, SessionLocal
+
+
+def _config_snapshot() -> dict:
+    """各阵营 API Key 的配置状态（绝不回显完整密钥）。"""
+    from .config import CAMPS, ENV_FILE, is_force_mock
+    camps = []
+    for camp, info in CAMPS.items():
+        key = os.environ.get(info["key_env"], "")
+        masked = ("••••" + key[-4:]) if len(key) > 4 else ("已设置" if key else "")
+        camps.append({"camp": camp, "model": info["model"],
+                      "base_url": info["base_url"], "key_env": info["key_env"],
+                      "configured": bool(key), "masked": masked})
+    return {"force_mock": is_force_mock(), "env_file": ENV_FILE, "camps": camps}
+
+
+def _write_env(updates: dict) -> None:
+    """把配置写回 backend/.env（保留其他已有行）。"""
+    from .config import ENV_FILE
+    lines = []
+    if os.path.isfile(ENV_FILE):
+        with open(ENV_FILE, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    seen, out = set(), []
+    for line in lines:
+        s = line.strip()
+        if "=" in s and not s.startswith("#"):
+            k = s.split("=", 1)[0].strip()
+            if k in updates:
+                out.append(f'{k}="{updates[k]}"')
+                seen.add(k)
+                continue
+        out.append(line)
+    for k, v in updates.items():
+        if k not in seen:
+            out.append(f'{k}="{v}"')
+    with open(ENV_FILE, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+
+
+def _catalog_map(kind: str):
+    """把通用目录类型映射到 (读取函数, 写入函数, 默认列表)。类型：food/medicine/weapon/job。"""
+    from .config import JOBS, MEDICINE_MENU, RESTAURANT_MENU, WEAPON_MENU
+    from .db import (load_jobs, load_menu, load_medicine, load_weapons,
+                     save_jobs, save_menu, save_medicine, save_weapons)
+    if kind == "food":
+        return (load_menu, save_menu, RESTAURANT_MENU)
+    if kind == "medicine":
+        return (load_medicine, save_medicine, MEDICINE_MENU)
+    if kind == "weapon":
+        return (load_weapons, save_weapons, WEAPON_MENU)
+    if kind == "job":
+        return (load_jobs, save_jobs, JOBS)
+    raise HTTPException(400, f"未知目录类型：{kind}（可选 food/medicine/weapon/job）")
+
+
+def register_routes(app: FastAPI) -> None:
+    eng = lambda: app.state.engine  # noqa: E731
+
+    # ---------- 控制 ----------
+    @app.post("/api/sim/start")
+    async def start_sim():
+        e = eng()
+        if e.running:
+            return {"ok": True, "msg": "已在运行中"}
+        e.step_mode = False   # 进入连续模拟即退出逐过程单步
+        app.state.sim_task = asyncio.create_task(e.run_loop())
+        return {"ok": True, "msg": "已开始实时模拟"}
+
+    @app.post("/api/sim/pause")
+    async def pause_sim():
+        e = eng()
+        e.running = False
+        task = app.state.sim_task
+        if task is not None:
+            task.cancel()
+            app.state.sim_task = None
+        return {"ok": True, "msg": "已暂停"}
+
+    @app.post("/api/sim/step")
+    async def step_sim():
+        e = eng()
+        if e.running:
+            raise HTTPException(400, "模拟运行中，请先暂停再单步")
+        r = await e.step()
+        if e.step_mode:
+            return {"ok": True, "round": r, "step_mode": True,
+                    "frame_index": e.frame_index, "total": len(e.frames),
+                    "msg": "已生成逐过程帧；点『下一步』逐步查看"}
+        return {"ok": True, "round": r, "state": e.state_summary()}
+
+    @app.post("/api/sim/step_mode")
+    async def set_step_mode(request: Request):
+        e = eng()
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        on = bool(data.get("on", False)) if isinstance(data, dict) else False
+        e.step_mode = on
+        return {"ok": True, "step_mode": on,
+                "msg": ("已开启逐过程（手动单步）：点『单步』跑一回合，再点『下一步』逐帧查看 AI 决策与决斗细节"
+                        if on else "已关闭逐过程，恢复连续模拟")}
+
+    @app.post("/api/sim/step_next")
+    async def step_next():
+        e = eng()
+        if e.running:
+            raise HTTPException(400, "模拟运行中，请先暂停再单步")
+        if not e.frames:
+            raise HTTPException(400, "当前没有可逐步查看的帧：请先点『单步』生成一回合的分帧")
+        return await e.step_next()
+
+    @app.get("/api/sim/step_state")
+    async def step_state():
+        e = eng()
+        return {"step_mode": e.step_mode, "frame_index": e.frame_index,
+                "total": len(e.frames), "has_frames": bool(e.frames), "running": e.running}
+
+    @app.post("/api/sim/reset")
+    async def reset_sim():
+        e = eng()
+        e.running = False
+        task = app.state.sim_task
+        if task is not None:
+            task.cancel()
+            app.state.sim_task = None
+        e.step_mode = False
+        e.frames = []
+        e.reset()
+        return {"ok": True, "msg": "世界已重置", "state": e.state_summary()}
+
+    # ---------- 状态 / 角色 ----------
+    @app.get("/api/state")
+    async def get_state():
+        return eng().state_summary()
+
+    @app.get("/api/ap_costs")
+    async def get_ap_costs():
+        """完整的行动点(AP)消耗清单——供前端实时核查。"""
+        from .agents.tools import ACTION_AP_COST
+        from .config import AP_PER_TURN, DUEL_AP_COST, JOB_AP_PER_DAY
+        rows = [
+            ("send_message",     "私聊",              "向指定角色发送私密自然语言消息"),
+            ("announce",         "公开喊话",          "向全世界广播公开消息"),
+            ("remember",         "写私人记忆",        "记录一条私人笔记"),
+            ("respond_alliance", "回应结盟",          "接受/拒绝发给自己的结盟提议"),
+            ("eat",              "进食",              "消耗背包食物，回复饱食度"),
+            ("use_medicine",     "用药",              "消耗背包药品，回复生命"),
+            ("duel",             "发起决斗",          "向任意角色主动发起回合制决斗（本项即 1 AP）"),
+            ("transfer_gold",    "转账",              "转账金币给另一角色"),
+            ("propose_alliance", "提议结盟",          "向另一角色提议结盟"),
+            ("forage",           "采集",              "去森林采集 3~5 株野菜入背包"),
+            ("start_job",        "开始工作",          "接下城镇工作，当天即第 1 个工作日"),
+            ("buy_food",         "餐厅购买意向",      "登记餐厅购买意向，回合末统一裁决"),
+            ("buy_medicine",     "医院购买意向",      "登记医院购买意向，回合末统一裁决"),
+            ("buy_weapon",       "武器库购买意向",    "登记武器库购买意向（可买 1 把或多把），回合末统一裁决"),
+            ("attack",           "攻击",              "攻击另一角色，消耗 4 行动点、即时造成伤害、打断对方工作；徒手 1 伤害，持武器按武器伤害（非决斗场景）"),
+        ]
+        costs = [{"tool": t, "name": n, "ap": ACTION_AP_COST.get(t, 1),
+                  "note": d, "kind": "tool"} for t, n, d in rows]
+        costs += [
+            {"tool": "job_daily", "name": "工作期间每工作日（自动扣）", "ap": JOB_AP_PER_DAY,
+             "note": "由 process_jobs 在回合开始自动扣除，不经过工具；被决斗打断后不再扣",
+             "kind": "auto"},
+            {"tool": "duel_mode", "name": "抢购选 mode=duel（额外扣）", "ap": DUEL_AP_COST,
+             "note": f"在 buy_food/buy_medicine 的 2 AP 之上再加，该次购买共 {2 + DUEL_AP_COST} AP；"
+                     "AP 不足则自动改为竞价",
+             "kind": "extra"},
+            {"tool": "speech", "name": "自然语言发言（dec.text）", "ap": 0,
+             "note": "说话≠行动，不改变任何世界状态", "kind": "free"},
+        ]
+        return {"per_turn": AP_PER_TURN, "duel_ap_cost": DUEL_AP_COST,
+                "job_ap_per_day": JOB_AP_PER_DAY, "costs": costs}
+
+    @app.get("/api/characters/{name}")
+    async def get_character(name: str):
+        s = SessionLocal()
+        try:
+            c = s.query(Character).filter_by(name=name).first()
+            if not c:
+                raise HTTPException(404, "角色不存在")
+            inbox = (s.query(Message)
+                     .filter((Message.to_name == name) | (Message.to_name == "all"))
+                     .order_by(Message.id.desc()).limit(40).all())
+            alliances = (s.query(Alliance)
+                         .filter((Alliance.a_name == name) | (Alliance.b_name == name)).all())
+            return {
+                "name": c.name, "camp": c.camp, "model": c.model,
+                "personality": c.personality, "goals": c.goals,
+                "gold": c.gold, "food": c.food, "hp": c.hp,
+                "status": c.status, "alive": c.alive,
+                "action_points": c.action_points,
+                "action_points_max": c.action_points_max,
+                "pos_x": c.pos_x, "pos_y": c.pos_y,
+                "current_action": c.current_action,
+                "backpack": c.backpack or [],
+                "job": c.job or {},
+                "trust": c.trust, "notes": c.notes,
+                "inbox": [{"round": m.round, "from": m.from_name, "to": m.to_name,
+                           "content": m.content, "private": m.is_private,
+                           "system": m.is_system} for m in inbox],
+                "alliances": [{"id": a.id,
+                               "with": a.b_name if a.a_name == name else a.a_name,
+                               "status": a.status, "terms": a.terms,
+                               "round": a.round} for a in alliances],
+            }
+        finally:
+            s.close()
+
+    # ---------- 日志查询 ----------
+    @app.get("/api/messages")
+    async def get_messages(round: int = 0, limit: int = 200, scope: str = "all"):
+        s = SessionLocal()
+        try:
+            q = s.query(Message)
+            if round > 0:
+                q = q.filter(Message.round == round)
+            if scope == "private":
+                q = q.filter(Message.is_private == True)  # noqa: E712
+            elif scope == "public":
+                q = q.filter(Message.is_private == False)  # noqa: E712
+            msgs = q.order_by(Message.id.desc()).limit(limit).all()
+            return [{"round": m.round, "from": m.from_name, "to": m.to_name,
+                     "content": m.content, "private": m.is_private,
+                     "system": m.is_system} for m in msgs]
+        finally:
+            s.close()
+
+    @app.get("/api/leaderboard")
+    async def get_leaderboard():
+        s = SessionLocal()
+        try:
+            chars = s.query(Character).all()
+            current = sorted(
+                [{"name": c.name, "camp": c.camp, "gold": c.gold, "hp": c.hp,
+                  "status": c.status, "alive": c.alive} for c in chars],
+                key=lambda x: (-x["gold"], -x["hp"]))
+            history = s.query(Round).order_by(Round.round_no).all()
+            hist = [{"round": r.round_no, "alive": r.alive_count,
+                     "snapshot": r.snapshot} for r in history]
+            return {"current": current, "history": hist}
+        finally:
+            s.close()
+
+    @app.get("/api/events")
+    async def get_events(limit: int = 100):
+        s = SessionLocal()
+        try:
+            evs = s.query(Event).order_by(Event.id.desc()).limit(limit).all()
+            return [{"round": e.round, "type": e.type, "title": e.title,
+                     "detail": e.detail, "involved": e.involved,
+                     "created_at": e.created_at.isoformat()} for e in evs]
+        finally:
+            s.close()
+
+    @app.get("/api/alliances")
+    async def get_alliances():
+        s = SessionLocal()
+        try:
+            als = s.query(Alliance).all()
+            return [{"id": a.id, "a": a.a_name, "b": a.b_name, "status": a.status,
+                     "terms": a.terms, "round": a.round} for a in als]
+        finally:
+            s.close()
+
+    @app.get("/api/market")
+    async def get_market():
+        from .config import DAILY_STOCK, MAX_FOOD, MAX_HP, MED_DAILY_STOCK, WEAPON_DAILY_STOCK
+        from .db import load_menu, load_medicine, load_weapons
+        s = SessionLocal()
+        try:
+            return {"max_food": MAX_FOOD, "max_hp": MAX_HP,
+                    "menu": load_menu(s), "medicine_menu": load_medicine(s),
+                    "weapons_menu": load_weapons(s),
+                    "daily_stock": DAILY_STOCK, "med_stock": MED_DAILY_STOCK,
+                    "weapon_stock": WEAPON_DAILY_STOCK,
+                    "market_status": eng().market_status}
+        finally:
+            s.close()
+
+    @app.get("/api/hospital")
+    async def get_hospital():
+        """医院药品菜单 + 每日限量 + 本回合裁决战报。"""
+        from .config import MAX_HP, MED_DAILY_STOCK
+        from .db import load_medicine
+        s = SessionLocal()
+        try:
+            ms = eng().market_status or {}
+            return {"max_hp": MAX_HP, "menu": load_medicine(s),
+                    "med_stock": MED_DAILY_STOCK,
+                    "medicines": ms.get("medicines", []),
+                    "duels": ms.get("duels", [])}
+        finally:
+            s.close()
+
+    @app.get("/api/medicine/defaults")
+    async def get_medicine_defaults():
+        from .config import MEDICINE_MENU
+        return {"menu": [dict(d) for d in MEDICINE_MENU]}
+
+    @app.post("/api/medicine")
+    async def update_medicine(request: Request):
+        from .db import load_medicine, save_medicine
+        data = await request.json()
+        items = data.get("items", []) if isinstance(data, dict) else []
+        s = SessionLocal()
+        try:
+            if items:
+                save_medicine(s, items)
+            menu = load_medicine(s)
+        finally:
+            s.close()
+        await bus.publish({"type": "medicine_menu", "menu": menu})
+        return {"ok": True, "menu": menu}
+
+    @app.get("/api/town")
+    async def get_town():
+        """城镇职位表 + 当前在岗角色 + 本回合工作战报。"""
+        from .config import JOBS, JOB_AP_PER_DAY
+        s = SessionLocal()
+        try:
+            working = []
+            for c in s.query(Character).filter_by(alive=True).all():
+                j = c.job or {}
+                if j.get("remaining", 0) > 0:
+                    working.append({"name": c.name, "job": j.get("name"),
+                                    "icon": j.get("icon"), "done": j.get("done"),
+                                    "duration": j.get("duration"),
+                                    "remaining": j.get("remaining")})
+            return {"jobs": [dict(x) for x in JOBS], "job_ap_per_day": JOB_AP_PER_DAY,
+                    "working": working, "job_report": eng().job_report}
+        finally:
+            s.close()
+
+    # ---------- 模型 / API Key 配置（在前端「⚙ 模型配置」里填）----------
+    @app.get("/api/config")
+    async def get_config():
+        return _config_snapshot()
+
+    @app.post("/api/config")
+    async def update_config(request: Request):
+        from .config import CAMPS
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        allowed = {info["key_env"] for info in CAMPS.values()}
+        keys = data.get("keys", {}) or {}
+        updates = {}
+        for env, val in keys.items():
+            if env in allowed:
+                updates[env] = str(val).strip()
+        if "force_mock" in data:
+            updates["WORLD_FORCE_MOCK"] = "1" if data["force_mock"] else "0"
+        if updates:
+            try:
+                _write_env(updates)
+            except OSError as ex:
+                raise HTTPException(500, f"写入 .env 失败：{ex}")
+            for k, v in updates.items():
+                os.environ[k] = v
+            # 让新凭据立即生效（清空 LLM 客户端缓存）
+            try:
+                app.state.engine.agent.factory.reset_cache()
+            except Exception:
+                pass
+            # 广播最新状态，前端「决策模式」提示实时更新
+            await bus.publish({"type": "state", **eng().state_summary()})
+        return {"ok": True, "config": _config_snapshot(),
+                "msg": "已保存并立即生效；重启服务后依然有效（配置保存在 backend/.env）"}
+
+    @app.get("/api/menu/defaults")
+    async def get_menu_defaults():
+        from .config import RESTAURANT_MENU
+        return {"menu": [dict(d) for d in RESTAURANT_MENU]}
+
+    @app.post("/api/menu")
+    async def update_menu(request: Request):
+        from .db import load_menu, save_menu
+        data = await request.json()
+        items = data.get("items", []) if isinstance(data, dict) else []
+        s = SessionLocal()
+        try:
+            if items:
+                save_menu(s, items)
+            menu = load_menu(s)
+        finally:
+            s.close()
+        await bus.publish({"type": "menu", "menu": menu})
+        return {"ok": True, "menu": menu}
+
+    # ---------- 通用目录（餐厅/医院/武器库/工种）增删改，前端"编辑"按钮统一走这里 ----------
+    @app.get("/api/catalog/{kind}")
+    async def get_catalog(kind: str):
+        loader, _, defaults = _catalog_map(kind)
+        s = SessionLocal()
+        try:
+            return {"kind": kind, "items": loader(s),
+                    "defaults": [dict(d) for d in defaults]}
+        finally:
+            s.close()
+
+    @app.get("/api/catalog/{kind}/defaults")
+    async def get_catalog_defaults(kind: str):
+        _, _, defaults = _catalog_map(kind)
+        return {"kind": kind, "items": [dict(d) for d in defaults]}
+
+    @app.post("/api/catalog/{kind}")
+    async def update_catalog(kind: str, request: Request):
+        loader, saver, _ = _catalog_map(kind)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        items = data.get("items", []) if isinstance(data, dict) else []
+        s = SessionLocal()
+        try:
+            if items:
+                saver(s, items)
+            items = loader(s)
+        finally:
+            s.close()
+        # 广播给前端；食物/药品额外沿用旧广播类型以兼容既有监听
+        await bus.publish({"type": "catalog", "kind": kind, "items": items})
+        if kind == "food":
+            await bus.publish({"type": "menu", "menu": items})
+        elif kind == "medicine":
+            await bus.publish({"type": "medicine_menu", "menu": items})
+        return {"ok": True, "kind": kind, "items": items}
+
+    # ---------- 角色完整对话历史（发出 + 收到 + 广播）----------
+    @app.get("/api/characters/{name}/history")
+    async def get_character_history(name: str, scope: str = "all", limit: int = 2000):
+        s = SessionLocal()
+        try:
+            q = s.query(Message).filter(
+                (Message.from_name == name) | (Message.to_name == name) | (Message.to_name == "all")
+            )
+            if scope == "sent":
+                q = q.filter(Message.from_name == name)
+            elif scope == "received":
+                q = q.filter((Message.to_name == name) | (Message.to_name == "all"))
+            elif scope == "public":
+                q = q.filter(Message.is_private == False)  # noqa: E712
+            elif scope == "private":
+                q = q.filter(Message.is_private == True)  # noqa: E712
+            elif scope == "system":
+                q = q.filter(Message.is_system == True)  # noqa: E712
+            total = q.count()
+            msgs = q.order_by(Message.id.asc()).limit(limit).all()
+            return {
+                "name": name,
+                "scope": scope,
+                "total": total,
+                "messages": [{"round": m.round, "from": m.from_name, "to": m.to_name,
+                              "content": m.content, "private": m.is_private,
+                              "system": m.is_system} for m in msgs],
+            }
+        finally:
+            s.close()
+
+    # ---------- 角色增删（仅模拟暂停时允许）----------
+    @app.get("/api/characters")
+    async def list_characters():
+        s = SessionLocal()
+        try:
+            return [{"name": c.name, "camp": c.camp, "model": c.model,
+                     "status": c.status, "alive": c.alive} for c in s.query(Character).all()]
+        finally:
+            s.close()
+
+    @app.post("/api/characters")
+    async def add_character(request: Request):
+        import random
+        from .config import AP_PER_TURN, CAMPS, GOALS_POOL, INIT_FOOD, INIT_GOLD_RANGE, INIT_HP
+        e = eng()
+        if e.running:
+            raise HTTPException(400, "模拟运行中，请先「⏸ 暂停」再增删角色")
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        name = str(data.get("name", "")).strip()
+        camp = str(data.get("camp", "")).strip()
+        if not name:
+            raise HTTPException(400, "角色名不能为空")
+        if len(name) > 40:
+            raise HTTPException(400, "角色名过长（最多 40 字）")
+        if camp not in CAMPS:
+            raise HTTPException(400, f"未知阵营：{camp}（可选：{'、'.join(CAMPS)}）")
+        rng = random.Random()
+        p = data.get("personality") or {}
+        try:
+            personality = {
+                "ambition": round(float(p.get("ambition", rng.uniform(0.2, 1.0))), 2),
+                "risk": round(float(p.get("risk", rng.uniform(0.1, 1.0))), 2),
+                "cooperation": round(float(p.get("cooperation", rng.uniform(0.1, 1.0))), 2),
+            }
+        except (TypeError, ValueError):
+            raise HTTPException(400, "性格数值无效")
+        goals = data.get("goals")
+        if isinstance(goals, str):
+            goals = [g.strip() for g in goals.split(",") if g.strip()]
+        if not isinstance(goals, list) or not goals:
+            goals = rng.sample(GOALS_POOL, k=rng.randint(2, 3))
+        model = str(data.get("model") or CAMPS[camp]["model"])
+        s = SessionLocal()
+        try:
+            if s.query(Character).filter_by(name=name).first():
+                raise HTTPException(400, f"角色名 '{name}' 已存在")
+            c = Character(
+                name=name, camp=camp, model=model,
+                personality=personality, goals=goals,
+                gold=rng.randint(*INIT_GOLD_RANGE), food=INIT_FOOD, hp=INIT_HP,
+                status="alive", alive=True, trust={}, notes=[], backpack=[], job={},
+                action_points=AP_PER_TURN, action_points_max=AP_PER_TURN,
+                pos_x=50 + 30 * rng.uniform(-1, 1), pos_y=50 + 30 * rng.uniform(-1, 1),
+                current_action="😶 静观",
+            )
+            s.add(c)
+            s.commit()
+            e.session.expire_all()
+            payload = {"name": c.name, "camp": c.camp, "model": c.model}
+        finally:
+            s.close()
+        await bus.publish({"type": "state", **e.state_summary()})
+        return {"ok": True, "msg": f"已添加角色 {name}", "character": payload,
+                "state": e.state_summary()}
+
+    @app.delete("/api/characters/{name}")
+    async def delete_character(name: str):
+        e = eng()
+        if e.running:
+            raise HTTPException(400, "模拟运行中，请先「⏸ 暂停」再增删角色")
+        s = SessionLocal()
+        try:
+            c = s.query(Character).filter_by(name=name).first()
+            if not c:
+                raise HTTPException(404, "角色不存在")
+            s.query(Alliance).filter(
+                (Alliance.a_name == name) | (Alliance.b_name == name)
+            ).delete(synchronize_session=False)
+            s.delete(c)
+            s.commit()
+            e.session.expire_all()
+        finally:
+            s.close()
+        await bus.publish({"type": "state", **e.state_summary()})
+        return {"ok": True, "msg": f"已删除角色 {name}（历史消息保留）",
+                "state": e.state_summary()}
+
+    # ---------- WebSocket 实时推送 ----------
+    @app.websocket("/ws")
+    async def ws_endpoint(websocket: WebSocket):
+        await websocket.accept()
+        q = bus.subscribe()
+        try:
+            await websocket.send_json({"type": "state", **eng().state_summary()})
+            while True:
+                payload = await q.get()
+                await websocket.send_json(payload)
+        except WebSocketDisconnect:
+            bus.unsubscribe(q)
+        except Exception:
+            bus.unsubscribe(q)

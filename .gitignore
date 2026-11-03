@@ -1,0 +1,33 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+Aisocial/
+
+# ---- 本地数据库（运行时生成，不入库）----
+backend/app/data/*.db
+backend/app/data/*.db-wal
+backend/app/data/*.db-shm
+
+# ---- 环境变量 / 密钥 ----
+.env
+backend/.env
+*.env
+
+# ---- 日志 ----
+*.log
+
+# ---- 编辑器 / IDE ----
+.idea/
+.vscode/
+*.swp
+
+# ---- 项目内部数据（非代码，不应入库）----
+.workbuddy/
+
+# ---- 系统 ----
+.DS_Store
+Thumbs.db
