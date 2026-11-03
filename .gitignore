@@ -11,6 +11,11 @@ Aisocial/
 backend/app/data/*.db
 backend/app/data/*.db-wal
 backend/app/data/*.db-shm
+# 存档目录里每一个 .db 都是整局世界（含角色表里的 API Key），绝不能进仓库
+backend/app/data/saves/
+*.db
+*.db-wal
+*.db-shm
 
 # ---- 环境变量 / 密钥 ----
 .env

@@ -432,7 +432,7 @@ def execute_actions(session: Session, actor: Character, actions: List[Dict],
     duel_challenges: List[Dict] = []
     KNOWN = (T_SPEAK, T_SEND, T_ANNOUNCE, T_TRANSFER, T_PROPOSE, T_RESPOND,
              T_ATTACK, T_FORAGE, T_START_JOB, T_BUY_FOOD, T_BUY_MEDICINE,
-             T_EAT, T_USE_MEDICINE, T_DUEL, T_REMEMBER)
+             T_BUY_WEAPON, T_EAT, T_USE_MEDICINE, T_DUEL, T_REMEMBER)
 
     for action in actions:
         name = action.get("name")

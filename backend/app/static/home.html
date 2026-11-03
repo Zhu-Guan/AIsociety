@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI 虚拟社会模拟 · 首页</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#171c24; --panel2:#1f2630; --line:#2a313c;
+    --text:#e6edf3; --muted:#8b97a6; --accent:#4d6bfe; --good:#3fb950;
+    --bad:#f85149; --warn:#d29922; --purple:#7d6cf0;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:
+      radial-gradient(900px 520px at 18% -10%, #1b2436 0%, transparent 60%),
+      radial-gradient(760px 460px at 92% 8%, #221d33 0%, transparent 58%),
+      var(--bg);
+    color:var(--text);font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;}
+  a{color:var(--accent);text-decoration:none;}
+  .top{display:flex;align-items:center;gap:14px;padding:16px 26px;color:var(--muted);font-size:12px;}
+  .top .brand{font-size:14px;font-weight:700;color:var(--text);letter-spacing:.5px;}
+  .top .pill{background:var(--panel2);border:1px solid var(--line);border-radius:20px;padding:3px 12px;}
+  .top .pill b{color:var(--text);}
+  .hero{max-width:960px;margin:0 auto;padding:52px 26px 24px;text-align:center;}
+  .page{flex:1;display:flex;flex-direction:column;justify-content:center;padding-bottom:56px;}
+  .hero h1{margin:0 0 12px;font-size:34px;letter-spacing:1px;}
+  .hero p{margin:0;color:var(--muted);line-height:1.9;font-size:13.5px;}
+  .cards{max-width:960px;margin:34px auto 60px;padding:0 26px;display:grid;grid-template-columns:1fr 1fr;gap:20px;}
+  .big{position:relative;overflow:hidden;background:linear-gradient(160deg,#1b2230,#151a22);
+    border:1px solid var(--line);border-radius:16px;padding:26px 24px 30px;cursor:pointer;
+    transition:.18s border-color,.18s transform,.18s box-shadow;}
+  .big:hover{border-color:var(--accent);transform:translateY(-2px);box-shadow:0 10px 30px rgba(0,0,0,.35);}
+  .big .ico{font-size:34px;line-height:1;}
+  .big h2{margin:14px 0 6px;font-size:20px;}
+  .big .desc{color:var(--muted);font-size:12.5px;line-height:1.8;min-height:44px;}
+  .big .go{margin-top:16px;display:inline-block;font-size:12.5px;color:var(--accent);}
+  .big .badge{position:absolute;top:16px;right:16px;font-size:11px;color:var(--muted);
+    border:1px solid var(--line);border-radius:20px;padding:2px 9px;}
+  .foot{max-width:960px;margin:0 auto 40px;padding:0 26px;color:#5f6a79;font-size:11.5px;line-height:1.9;text-align:center;}
+
+  /* 弹窗 */
+  .mask{position:fixed;inset:0;background:rgba(6,8,12,.72);backdrop-filter:blur(3px);
+    display:none;align-items:center;justify-content:center;padding:24px;z-index:50;}
+  .mask.open{display:flex;}
+  .modal{width:100%;max-width:560px;max-height:82vh;overflow:auto;background:var(--panel);
+    border:1px solid var(--line);border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.5);}
+  .mhead{display:flex;align-items:center;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line);}
+  .mhead h3{margin:0;font-size:15px;}
+  .mhead .x{margin-left:auto;cursor:pointer;color:var(--muted);font-size:16px;padding:2px 6px;border-radius:6px;}
+  .mhead .x:hover{background:var(--panel2);color:var(--text);}
+  .mbody{padding:18px;}
+  .label{font-size:12px;color:var(--muted);margin-bottom:8px;}
+  .row{display:flex;gap:10px;}
+  input[type=text]{flex:1;min-width:0;background:#0f141b;border:1px solid var(--line);
+    border-radius:8px;color:var(--text);padding:10px 12px;font-size:14px;font-family:inherit;}
+  input[type=text]:focus{outline:none;border-color:var(--accent);}
+  button{font-family:inherit;font-size:13px;border-radius:8px;border:1px solid var(--line);
+    background:var(--panel2);color:var(--text);padding:10px 16px;cursor:pointer;}
+  button:hover{border-color:var(--accent);}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;}
+  button.primary:hover{filter:brightness(1.08);}
+  button.mini{padding:5px 10px;font-size:12px;}
+  button.danger:hover{border-color:var(--bad);color:var(--bad);}
+  .hint{font-size:11.5px;color:#5f6a79;line-height:1.8;margin-top:10px;}
+  .sep{display:flex;align-items:center;gap:10px;color:#5f6a79;font-size:11.5px;margin:22px 0 12px;}
+  .sep:before,.sep:after{content:"";height:1px;background:var(--line);flex:1;}
+  .slist{display:flex;flex-direction:column;gap:8px;}
+  .sitem{display:flex;align-items:center;gap:12px;background:var(--panel2);border:1px solid var(--line);
+    border-radius:10px;padding:11px 13px;}
+  .sitem .sname{font-size:13.5px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .sitem .smeta{font-size:11px;color:var(--muted);margin-top:3px;}
+  .sitem .acts{margin-left:auto;display:flex;gap:6px;flex:none;}
+  .sitem.cur{border-color:#2f4a8f;background:#182035;}
+  .cur-tag{font-size:10.5px;color:#8fb0ff;border:1px solid #2f4a8f;border-radius:20px;padding:1px 8px;}
+  .empty{color:var(--muted);font-size:12.5px;padding:14px 4px;text-align:center;}
+  .toast{position:fixed;left:50%;bottom:34px;transform:translateX(-50%) translateY(20px);
+    background:#232b36;border:1px solid var(--line);border-radius:8px;padding:10px 16px;
+    font-size:13px;opacity:0;pointer-events:none;transition:.22s;z-index:80;max-width:80vw;}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+  .toast.err{border-color:var(--bad);color:#ffb4b0;}
+  @media (max-width:760px){ .cards{grid-template-columns:1fr;} .hero h1{font-size:26px;} }
+</style>
+</head>
+<body>
+<div class="top">
+  <span class="brand">◈ AI 虚拟社会模拟</span>
+  <span class="pill" id="curPill">读取当前局…</span>
+  <span style="margin-left:auto" id="clock"></span>
+</div>
+
+<div class="page">
+<div class="hero">
+  <h1>你要怎么开始？</h1>
+  <p>每一局都是一个独立存档：每回合自动归档，随时关掉都能接着玩；<br>
+     「重置世界」只会让这部戏再开一轮，旧局的全部记录都保留着，可以随时回放。</p>
+</div>
+
+<div class="cards">
+  <div class="big" onclick="openModal('play')">
+    <div class="badge" id="badgeSaves">存档 0</div>
+    <div class="ico">⚔️</div>
+    <h2>游玩</h2>
+    <div class="desc">开始本剧并给这一局起个名字，或调取本地存档继续上次没玩完的进度。</div>
+    <div class="go">进入 →</div>
+  </div>
+  <div class="big" onclick="openModal('replay')">
+    <div class="badge">只读</div>
+    <div class="ico">🎬</div>
+    <h2>回放</h2>
+    <div class="desc">选择任意一局本地存档，逐回合重看当时说了什么、买了什么、打了谁。</div>
+    <div class="go">选择存档 →</div>
+  </div>
+</div>
+</div>
+
+<div class="foot">
+  存档位置：<code style="color:#7d8b9c">backend/app/data/saves/</code> · 每回合自动落盘一次 · 重置与关机都不会删除已归档的历史
+</div>
+
+<!-- 游玩弹窗 -->
+<div class="mask" id="maskPlay" onclick="if(event.target===this)closeModal()">
+  <div class="modal">
+    <div class="mhead"><h3>⚔️ 游玩</h3><span class="x" onclick="closeModal()">✕</span></div>
+    <div class="mbody">
+      <div class="label">开始本剧 · 给这一局起个名字（会存成本地存档）</div>
+      <div class="row">
+        <input type="text" id="newName" placeholder="例如：第一次世界大战 / 第七轮实验" maxlength="40"
+               onkeydown="if(event.key==='Enter')startNew()">
+        <button class="primary" onclick="startNew()">开始</button>
+      </div>
+      <div class="hint">开始时会清空当前世界，按已保存的阵容重新开局；当前这一局会先自动归档，不会丢。</div>
+
+      <div class="sep">或 · 调取本地存档继续玩</div>
+      <div class="slist" id="playList"><div class="empty">读取中…</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- 回放弹窗 -->
+<div class="mask" id="maskReplay" onclick="if(event.target===this)closeModal()">
+  <div class="modal">
+    <div class="mhead"><h3>🎬 回放</h3><span class="x" onclick="closeModal()">✕</span></div>
+    <div class="mbody">
+      <div class="label">选择一局本地存档（只读，不会影响正在玩的进度）</div>
+      <div class="slist" id="replayList"><div class="empty">读取中…</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function toast(msg, err){
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.className = "toast show" + (err?" err":"");
+  clearTimeout(t._h); t._h = setTimeout(()=>t.className="toast", 2600);
+}
+async function api(path, opt){
+  const r = await fetch(path, Object.assign({headers:{"Content-Type":"application/json"}}, opt||{}));
+  let j = null; try{ j = await r.json(); }catch(_){}
+  if(!r.ok) throw new Error((j && (j.detail||j.msg)) || ("请求失败 "+r.status));
+  return j;
+}
+
+let SAVES = {active:"", saves:[], current:{}};
+
+function itemHTML(s, mode){
+  const cur = s.active;
+  const acts = mode === "play"
+    ? `<button class="mini ${cur?"":"primary"}" onclick="loadSave('${s.id}')">${cur?"回到本局":"继续"}</button>`
+    : `<button class="mini primary" onclick="goReplay('${s.id}')">回放</button>`;
+  const del = (mode === "play" && !cur)
+    ? `<button class="mini danger" onclick="delSave('${s.id}','${esc(s.name)}')">删除</button>` : "";
+  return `<div class="sitem${cur?" cur":""}">
+    <div style="min-width:0">
+      <div class="sname">${esc(s.name)} ${cur?'<span class="cur-tag">当前</span>':""}</div>
+      <div class="smeta">第 ${s.round||0} 回合 · 存活 ${s.alive||0}${s.total?"/"+s.total:""} · 更新于 ${esc(s.updated_at||"")}</div>
+    </div>
+    <div class="acts">${acts}${del}</div>
+  </div>`;
+}
+
+function renderLists(){
+  const list = SAVES.saves || [];
+  document.getElementById("badgeSaves").textContent = "存档 " + list.length;
+  const empty = '<div class="empty">还没有存档：先「开始本剧」开一局吧</div>';
+  document.getElementById("playList").innerHTML = list.length
+    ? list.map(s=>itemHTML(s,"play")).join("") : empty;
+  document.getElementById("replayList").innerHTML = list.length
+    ? list.map(s=>itemHTML(s,"replay")).join("") : empty;
+  const c = SAVES.current || {};
+  document.getElementById("curPill").innerHTML = c.name
+    ? `本局 <b>${esc(c.name)}</b> · 第 <b>${c.round||0}</b> 回合`
+    : "尚无进行中的局";
+}
+
+async function loadSaves(){
+  SAVES = await api("/api/saves");
+  renderLists();
+}
+
+function openModal(which){
+  document.getElementById(which==="play"?"maskPlay":"maskReplay").classList.add("open");
+  if(which==="play") setTimeout(()=>document.getElementById("newName").focus(), 60);
+  loadSaves().catch(e=>toast(e.message,true));
+}
+function closeModal(){
+  document.getElementById("maskPlay").classList.remove("open");
+  document.getElementById("maskReplay").classList.remove("open");
+}
+document.addEventListener("keydown", e=>{ if(e.key==="Escape") closeModal(); });
+
+async function startNew(){
+  const el = document.getElementById("newName");
+  const name = (el.value||"").trim();
+  if(!name){ toast("请先填写本局名称", true); el.focus(); return; }
+  try{
+    toast("正在开局…");
+    await api("/api/saves/start", {method:"POST", body:JSON.stringify({name})});
+    location.href = "/play";
+  }catch(e){ toast(e.message, true); }
+}
+
+async function loadSave(id){
+  try{
+    toast("正在载入存档…");
+    await api("/api/saves/"+id+"/load", {method:"POST"});
+    location.href = "/play";
+  }catch(e){ toast(e.message, true); }
+}
+
+async function delSave(id, name){
+  if(!confirm(`删除存档「${name}」？文件会被永久删除，无法恢复。`)) return;
+  try{
+    await api("/api/saves/"+id, {method:"DELETE"});
+    toast("已删除");
+    loadSaves();
+  }catch(e){ toast(e.message, true); }
+}
+
+function goReplay(id){ location.href = "/replay?id=" + encodeURIComponent(id); }
+
+(function init(){
+  const d = new Date();
+  document.getElementById("clock").textContent = d.toLocaleDateString("zh-CN") + " " +
+    d.toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"});
+  loadSaves()
+    .then(()=>{
+      // 支持 /?open=play 或 /?open=replay 直接展开某个弹窗（便于分享链接）
+      const which = new URLSearchParams(location.search).get("open");
+      if(which === "play" || which === "replay") openModal(which);
+    })
+    .catch(()=>{ document.getElementById("curPill").textContent = "存档读取失败"; });
+})();
+</script>
+</body>
+</html>

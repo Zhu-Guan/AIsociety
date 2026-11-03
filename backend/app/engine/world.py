@@ -9,12 +9,15 @@
 - 观察只提供客观规则与状态，不提供任何"应该怎么做"的策略建议，决策完全交给 AI。
 """
 import asyncio
+import logging
 import math
 import random
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
+from .. import saves
 from ..bus import bus
 from ..config import (
     AP_PER_TURN, BACKPACK_SLOTS, DAILY_STOCK, DUEL_AP_COST, FOOD_PER_ROUND,
@@ -40,6 +43,18 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+log = logging.getLogger("world.engine")
+
+
+def _next_episode_name(name: str) -> str:
+    """重置重开时给新局起名：`某某` → `某某（第2次）`，已有次数则递增。"""
+    name = (name or "").strip() or "未命名局"
+    m = re.search(r"（第(\d+)次）$", name)
+    if m:
+        return name[:m.start()] + f"（第{int(m.group(1)) + 1}次）"
+    return name + "（第2次）"
+
+
 class WorldEngine:
     def __init__(self, session: Session, agent) -> None:
         self.session = session
@@ -55,6 +70,33 @@ class WorldEngine:
         self.frames = []            # 本回合产生的分帧（环境/逐角色决策/结算/逐决斗回合/结束）
         self.frame_index = 0        # 当前已放出到第几帧
         self._frame_sink = None     # 决斗引擎在每回合结束时回调，把逐回合战报追加进 frames
+        # —— 本局存档 ——
+        self.save_id = ""           # 当前局的 id（对应 data/saves/<id>.db）
+        self.save_name = ""         # 当前局名称（用户填的剧名）
+
+    # ---------- 本局存档 ----------
+    def bind_save(self, meta: dict) -> None:
+        self.save_id = (meta or {}).get("id") or ""
+        self.save_name = (meta or {}).get("name") or ""
+
+    def _archive_now(self, round_no: int | None = None) -> None:
+        """把活跃库整份落盘到本局的存档文件（每回合结束、重置前、关机前都调）。
+
+        失败只记日志，绝不能让归档问题打断一回合的模拟。
+        """
+        if not self.save_id:
+            return
+        try:
+            chars = self.session.query(Character).all()
+            saves.archive(self.save_id,
+                          self.current_round if round_no is None else round_no,
+                          alive=sum(1 for c in chars if c.alive), total=len(chars))
+        except Exception as ex:  # noqa: BLE001
+            log.warning("[saves] 归档失败 %s：%s", self.save_id, ex)
+
+    def save_info(self) -> dict:
+        return {"id": self.save_id, "name": self.save_name,
+                "round": self.current_round}
 
     # ---------- 初始化 / 重置 ----------
     def initialize(self, roster: list | None = None) -> None:
@@ -85,7 +127,11 @@ class WorldEngine:
             self.session.add(c)
         self.session.commit()
 
-    def reset(self) -> None:
+    def reset(self, new_name: str | None = None) -> None:
+        # 0) 先给「当前这一局」收尾归档：存档文件留在 data/saves/ 里，
+        #    随后清库只会影响活跃库，旧局的历史（消息/事件/回合快照）一个字都不会少。
+        self._archive_now(self.current_round)
+        prev_name, prev_id = self.save_name, self.save_id
         # 重置前先保留每个角色的「模型 / Base URL / API Key」。
         # 这些是用户手填的接入配置，不是对局数据；早期版本重置会连 characters 表一起清空，
         # 导致「配好的 Key 莫名其妙消失」，所以这里必须做一次快照再还原。
@@ -127,6 +173,13 @@ class WorldEngine:
                 self.agent.factory.reset_cache()
             except Exception:
                 pass
+        # 重置完成后自动开一局新的（名字顺延），旧局已在上面的 _archive_now 里定稿。
+        # 这样「重置」永远不会把历史冲掉，只是这部戏又开了一轮。
+        n = self.session.query(Character).count()
+        meta = saves.create(new_name or _next_episode_name(prev_name), roster_n=n)
+        self.bind_save(meta)
+        self._archive_now(0)
+        log.info("[saves] 重置后新开一局：%s（上一局 %s 已归档）", self.save_name, prev_id or "-")
 
     # ---------- 观察构造（信息隔离核心）----------
     def _build_observation(self, character: Character, round_no: int) -> dict:
@@ -343,6 +396,10 @@ class WorldEngine:
         self.frames.append({"phase": "round_end", "round": r, "text": f"第 {r} 回合结束",
                            "state": self.state_summary()})
 
+        # 5.5) 自动归档本局：整库落盘到 data/saves/<id>.db。
+        #      每回合都做，因此「玩到一半关掉」最多只丢最后一次点击，下次可原样继续。
+        self._archive_now(r)
+
         # 6) 推送：逐过程模式下只放出第 0 帧，等待 step_next；否则整轮一次性放出
         if self.step_mode:
             self.frame_index = 0
@@ -536,6 +593,7 @@ class WorldEngine:
                    "detail": e.detail, "involved": e.involved} for e in evs]
         payload = {
             "type": "round", "round": r, "running": self.running,
+            "save": self.save_info(),
             "alive_count": sum(1 for c in chars if c.alive),
             "total_chars": len(chars),
             "max_food": MAX_FOOD, "max_hp": MAX_HP,
@@ -600,6 +658,7 @@ class WorldEngine:
         return {
             "round": self.current_round,
             "running": self.running,
+            "save": self.save_info(),
             "max_rounds": MAX_ROUNDS,
             "max_food": MAX_FOOD, "max_hp": MAX_HP,
             "menu": load_menu(self.session),

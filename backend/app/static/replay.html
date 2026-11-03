@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>回放 · AI 虚拟社会模拟</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#171c24; --panel2:#1f2630; --line:#2a313c;
+    --text:#e6edf3; --muted:#8b97a6; --accent:#4d6bfe; --good:#3fb950;
+    --bad:#f85149; --warn:#d29922; --purple:#7d6cf0;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;height:100vh;background:var(--bg);color:var(--text);overflow:hidden;
+    font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:13px;}
+  a{color:var(--accent);text-decoration:none;}
+  #root{height:100vh;display:flex;flex-direction:column;}
+  header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--panel);
+    border-bottom:1px solid var(--line);flex:none;flex-wrap:wrap;}
+  header h1{font-size:15px;margin:0;font-weight:600;max-width:320px;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;}
+  .pill{background:var(--panel2);border:1px solid var(--line);border-radius:20px;
+    padding:3px 12px;color:var(--muted);font-size:12px;}
+  .pill b{color:var(--text);}
+  button{font-family:inherit;background:var(--panel2);color:var(--text);border:1px solid var(--line);
+    border-radius:6px;padding:6px 12px;font-size:13px;cursor:pointer;}
+  button:hover{border-color:var(--accent);}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;}
+  button:disabled{opacity:.45;cursor:not-allowed;}
+  select{font-family:inherit;background:var(--panel2);color:var(--text);border:1px solid var(--line);
+    border-radius:6px;padding:6px 8px;font-size:12px;max-width:230px;}
+  .spacer{margin-left:auto;}
+
+  /* 时间轴 */
+  .track{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--panel);
+    border-bottom:1px solid var(--line);flex:none;}
+  .track input[type=range]{flex:1;accent-color:var(--accent);height:4px;cursor:pointer;}
+  .track .r{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;min-width:96px;}
+  .track .r b{color:var(--text);}
+
+  main{flex:1;display:grid;grid-template-columns:270px 1fr 300px;gap:10px;padding:10px;
+    min-height:0;overflow:hidden;}
+  .col{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    display:flex;flex-direction:column;min-height:0;overflow:hidden;}
+  .col h2{margin:0;padding:10px 12px;font-size:12px;color:var(--muted);font-weight:600;
+    border-bottom:1px solid var(--line);flex:none;letter-spacing:.5px;}
+  .col .body{overflow:auto;padding:10px 12px;flex:1;min-height:0;}
+  .col .body::-webkit-scrollbar,.col .body::-webkit-scrollbar{width:8px;}
+  .col .body::-webkit-scrollbar-thumb{background:#2a313c;border-radius:4px;}
+
+  /* 财富榜 */
+  .lb{display:flex;align-items:center;gap:7px;margin:5px 0;font-size:12px;}
+  .lb .nm{flex:0 1 128px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;}
+  .lb .bd{flex:none;font-size:9px;padding:0 4px;line-height:14px;border-radius:3px;color:#0d1117;font-weight:700;}
+  .lb .bar{flex:1;min-width:30px;height:5px;background:#2a313c;border-radius:3px;overflow:hidden;}
+  .lb .bar i{display:block;height:100%;}
+  .lb .v{flex:none;min-width:34px;text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;}
+  .lb.dead{opacity:.42;}
+  .dead-tag{font-size:10px;color:var(--bad);margin-left:4px;}
+
+  /* 消息 */
+  .msg{margin-bottom:6px;padding:6px 8px;background:var(--panel2);border-radius:6px;
+    border-left:3px solid var(--line);}
+  .msg.sys{border-left-color:var(--warn);}
+  .msg.priv{border-left-color:var(--accent);}
+  .msg.self{border-left-color:var(--purple);border-left-style:dashed;background:transparent;}
+  .msg.self > div:last-child{color:var(--muted);font-style:italic;}
+  .msg .meta{font-size:11px;color:var(--muted);margin-bottom:2px;}
+  .msg .meta b{color:var(--text);}
+  .msg .vis{color:var(--purple);}
+  .msg.priv .vis{color:var(--accent);}
+  .ev{margin-bottom:7px;font-size:12px;line-height:1.6;}
+  .ev .t{font-size:10.5px;color:var(--muted);}
+  .tag{display:inline-block;padding:0 6px;border-radius:4px;font-size:10.5px;margin-right:6px;
+    background:#2a313c;color:var(--text);}
+  .empty{color:var(--muted);font-size:12.5px;text-align:center;padding:20px 6px;line-height:1.9;}
+  .center{display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;}
+  .center .box{max-width:460px;padding:28px;line-height:2;color:var(--muted);}
+  .center .box h2{color:var(--text);font-size:18px;margin:0 0 10px;}
+  @media (max-width:1100px){ main{grid-template-columns:220px 1fr;} main .col:nth-child(3){display:none;} }
+</style>
+</head>
+<body>
+<div id="root">
+  <header>
+    <a href="/" title="返回首页">🏠</a>
+    <h1 id="title">回放</h1>
+    <span class="pill" id="metaPill">—</span>
+    <span class="spacer"></span>
+    <select id="sel" onchange="switchSave(this.value)"></select>
+    <a href="/play"><button>⚔ 去游玩</button></a>
+  </header>
+
+  <div class="track" id="track" style="display:none">
+    <button id="btnPrev" onclick="stepTo(CUR-1)">◀</button>
+    <button id="btnPlay" class="primary" onclick="togglePlay()">▶ 播放</button>
+    <button id="btnNext" onclick="stepTo(CUR+1)">▶</button>
+    <input type="range" id="slider" min="1" max="1" value="1" oninput="stepTo(+this.value)">
+    <span class="r">第 <b id="curR">1</b> / <span id="maxR">1</span> 回合</span>
+    <button onclick="setSpeed()"><span id="spdTxt">1.2s/回合</span></button>
+  </div>
+
+  <main id="main" style="display:none">
+    <div class="col">
+      <h2>财富榜 · 第 <span id="lbRound">—</span> 回合</h2>
+      <div class="body" id="lbBody"></div>
+    </div>
+    <div class="col">
+      <h2>对话流 · 第 <span id="msgRound">—</span> 回合 <span id="msgCount" style="color:#5f6a79"></span></h2>
+      <div class="body" id="msgBody"></div>
+    </div>
+    <div class="col">
+      <h2>事件</h2>
+      <div class="body" id="evBody"></div>
+    </div>
+  </main>
+</div>
+
+<script>
+const CAMP_COLORS = {GPT:"#3fb950",DeepSeek:"#4d6bfe",Kimi:"#a371f7",Qwen:"#d29922",
+                     Claude:"#db6d28",Gemini:"#39c5cf",Llama:"#f85149"};
+const CAMP_EMOJI = {GPT:"🤖",DeepSeek:"🐋",Kimi:"🌙",Qwen:"🐫",Claude:"🎭",Gemini:"✦"};
+const VIS_LABEL = {pub:"", priv:" · 🔒 悄悄话（仅双方可见）", self:" · 🫧 独白（仅本人可见）", sys:" · 系统"};
+
+let META = null, CUR = 1, MAXR = 1, CACHE = {}, TIMER = null, SPEED = 1200;
+
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+async function api(p){
+  const r = await fetch(p);
+  let j=null; try{ j = await r.json(); }catch(_){}
+  if(!r.ok) throw new Error((j&&(j.detail||j.msg))||("请求失败 "+r.status));
+  return j;
+}
+
+function msgKind(m){
+  if(m.system) return "sys";
+  const to = String(m.to||"");
+  if(to.toLowerCase()==="all" || to==="全体") return "pub";
+  if(m.from && m.from===to) return "self";
+  return "priv";
+}
+
+function render(k){
+  const d = CACHE[k]; if(!d) return;
+  document.getElementById("curR").textContent = k;
+  document.getElementById("lbRound").textContent = k;
+  document.getElementById("msgRound").textContent = k;
+  document.getElementById("slider").value = k;
+
+  // 财富榜（该回合快照；最后一回合可能没快照，沿用上一份）
+  const snap = (d.snapshot && d.snapshot.length) ? d.snapshot : (LAST_SNAP || []);
+  if(d.snapshot && d.snapshot.length) LAST_SNAP = d.snapshot;
+  const maxGold = Math.max(1, ...snap.map(c=>c.gold||0));
+  document.getElementById("lbBody").innerHTML = snap.length ? snap.map(c=>{
+    const color = CAMP_COLORS[c.camp] || "#888";
+    const dead = (c.status && c.status!=="alive") || (c.hp||0)<=0;
+    return `<div class="lb${dead?" dead":""}" title="${esc(c.name)} · ${esc(c.camp)} · ${c.gold} 金币 · HP ${c.hp}">
+      <span class="nm">${esc(c.name)}</span>
+      <span class="bd" style="background:${color}">${esc(c.camp||"")}</span>
+      <span class="bar"><i style="width:${Math.min(100,(c.gold||0)/maxGold*100)}%;background:${color}"></i></span>
+      <span class="v">${c.gold}${dead?'<span class="dead-tag">†</span>':""}</span></div>`;
+  }).join("") : '<div class="empty">本回合没有快照</div>';
+
+  // 消息
+  const msgs = d.messages || [];
+  document.getElementById("msgCount").textContent = msgs.length ? `（${msgs.length} 条）` : "";
+  document.getElementById("msgBody").innerHTML = msgs.length ? msgs.map(m=>{
+    const kind = msgKind(m);
+    const cls = kind==="sys"?" sys":kind==="self"?" self":kind==="priv"?" priv":"";
+    const to = kind==="pub"?"全体":kind==="self"?"自己":esc(m.to);
+    return `<div class="msg${cls}"><div class="meta"><b>${esc(m.from)}</b> → ${to}<span class="vis">${VIS_LABEL[kind]||""}</span></div><div>${esc(m.content)}</div></div>`;
+  }).join("") : '<div class="empty">本回合没有对话</div>';
+
+  // 事件
+  const evs = d.events || [];
+  document.getElementById("evBody").innerHTML = evs.length ? evs.map(e=>`
+    <div class="ev"><div class="t">第 ${e.round} 回合 · ${esc(e.type)}</div>
+      <div><span class="tag">${esc(e.type)}</span>${esc(e.title)}</div>
+      ${e.detail?`<div style="color:var(--muted);font-size:11.5px">${esc(e.detail)}</div>`:""}
+    </div>`).join("") : '<div class="empty">本回合没有重大事件</div>';
+
+  document.getElementById("btnPrev").disabled = k<=1;
+  document.getElementById("btnNext").disabled = k>=MAXR;
+}
+
+let LAST_SNAP = [];
+
+async function ensure(k){
+  if(!k || k<1 || k>MAXR) return null;
+  if(CACHE[k]) return CACHE[k];
+  const d = await api(`/api/replay/${META.id}/round/${k}`);
+  CACHE[k] = d;
+  return d;
+}
+
+async function stepTo(k){
+  if(!META) return;
+  k = Math.max(1, Math.min(MAXR, k));
+  if(k===CUR && CACHE[k]) { render(k); return; }
+  CUR = k;
+  try{
+    await ensure(k);
+    render(k);
+    ensure(k+1).catch(()=>{});   // 预取下一回合
+  }catch(e){
+    document.getElementById("msgBody").innerHTML = `<div class="empty">读取失败：${esc(e.message)}</div>`;
+  }
+}
+
+function togglePlay(){
+  if(TIMER){ stopPlay(); return; }
+  if(CUR>=MAXR) stepTo(1).then(()=>startPlay()); else startPlay();
+}
+function startPlay(){
+  document.getElementById("btnPlay").textContent = "⏸ 暂停";
+  TIMER = setInterval(async ()=>{
+    if(CUR>=MAXR){ stopPlay(); return; }
+    await stepTo(CUR+1);
+  }, SPEED);
+}
+function stopPlay(){
+  if(TIMER){ clearInterval(TIMER); TIMER = null; }
+  const b = document.getElementById("btnPlay"); if(b) b.textContent = "▶ 播放";
+}
+function setSpeed(){
+  SPEED = SPEED===1200 ? 500 : SPEED===500 ? 2200 : 1200;
+  document.getElementById("spdTxt").textContent = (SPEED/1000).toFixed(1) + "s/回合";
+  if(TIMER){ stopPlay(); startPlay(); }
+}
+
+async function switchSave(id){
+  if(!id) return;
+  stopPlay();
+  location.href = "/replay?id=" + encodeURIComponent(id);
+}
+
+async function boot(){
+  const id = new URLSearchParams(location.search).get("id");
+  let saves = [];
+  try{ saves = (await api("/api/saves")).saves || []; }catch(_){}
+  const sel = document.getElementById("sel");
+  sel.innerHTML = saves.map(s=>`<option value="${s.id}">${esc(s.name)}（第${s.round||0}回合）</option>`).join("");
+  if(saves.length) sel.value = id || (saves[0] && saves[0].id);
+
+  const sid = id || (saves[0] && saves[0].id);
+  if(!sid){
+    document.getElementById("root").innerHTML =
+      `<div class="center"><div class="box"><h2>还没有可回放的存档</h2>
+       先去开一局，每打完一回合就会自动存一份。<br><br><a href="/">← 返回首页</a></div></div>`;
+    return;
+  }
+
+  try{
+    META = await api("/api/replay/" + encodeURIComponent(sid));
+  }catch(e){
+    document.getElementById("root").innerHTML =
+      `<div class="center"><div class="box"><h2>读不到这一局</h2>${esc(e.message)}<br><br><a href="/">← 返回首页</a></div></div>`;
+    return;
+  }
+  document.getElementById("title").textContent = META.name;
+  document.title = "回放 · " + META.name;
+  const aliveN = (META.characters||[]).filter(c=>c.alive).length;
+  document.getElementById("metaPill").innerHTML =
+    `共 <b>${META.rounds}</b> 回合 · 消息 <b>${META.messages}</b> · 事件 <b>${META.events}</b> · 存活 <b>${aliveN}/${(META.characters||[]).length}</b>`;
+  MAXR = Math.max(1, META.rounds);
+  const sl = document.getElementById("slider");
+  sl.max = MAXR;
+  document.getElementById("maxR").textContent = MAXR;
+  document.getElementById("track").style.display = "flex";
+  document.getElementById("main").style.display = "grid";
+  if(!MAXR || MAXR<1){
+    document.getElementById("msgBody").innerHTML = '<div class="empty">这一局还没跑过回合</div>';
+    document.getElementById("main").style.display = "grid";
+    return;
+  }
+  await stepTo(1);
+  // 直接停在最后一回合更符合"看结果"的预期？这里从第 1 回合开始，交给用户播放
+}
+
+document.addEventListener("keydown", e=>{
+  if(e.key==="ArrowLeft"){ stopPlay(); stepTo(CUR-1); }
+  else if(e.key==="ArrowRight"){ stopPlay(); stepTo(CUR+1); }
+  else if(e.key===" "){ e.preventDefault(); togglePlay(); }
+});
+boot();
+</script>
+</body>
+</html>

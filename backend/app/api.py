@@ -3,7 +3,9 @@ import asyncio
 import os
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 
+from . import saves
 from .bus import bus
 from .db import (
     Alliance, Character, Event, Message, Round, SessionLocal, clear_roster, fill_stock,
@@ -129,16 +131,123 @@ def register_routes(app: FastAPI) -> None:
 
     @app.post("/api/sim/reset")
     async def reset_sim():
+        _stop_sim()
+        e = eng()
+        e.step_mode = False
+        e.frames = []
+        e.reset()
+        return {"ok": True, "msg": f"世界已重置，并新开一局「{e.save_name}」",
+                "save": e.save_info(), "state": e.state_summary()}
+
+    # ---------- 本局存档（游玩 / 回放）----------
+    def _stop_sim():
+        """停掉后台模拟并取消任务（换局/重置前必须先停，否则旧循环会继续写库）。"""
         e = eng()
         e.running = False
         task = app.state.sim_task
         if task is not None:
             task.cancel()
             app.state.sim_task = None
+
+    @app.get("/api/saves")
+    async def saves_list():
+        data = saves.list_saves()
+        data["current"] = eng().save_info()
+        return data
+
+    @app.post("/api/saves/start")
+    async def saves_start(request: Request):
+        """开始本剧：按用户填的剧名重开一局（旧局自动归档保留）。"""
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        name = str((data or {}).get("name") or "").strip()
+        if not name:
+            raise HTTPException(400, "请填写本局名称")
+        _stop_sim()
+        e = eng()
         e.step_mode = False
         e.frames = []
-        e.reset()
-        return {"ok": True, "msg": "世界已重置", "state": e.state_summary()}
+        e.reset(new_name=name)
+        return {"ok": True, "msg": f"已开始新的一局「{e.save_name}」",
+                "save": e.save_info(), "state": e.state_summary()}
+
+    @app.post("/api/saves/{save_id}/load")
+    async def saves_load(save_id: str):
+        """调取本地存档继续玩：把存档文件复制回活跃库并重建引擎。"""
+        from .db import SessionLocal, engine as db_engine
+        from .engine.world import make_engine
+
+        try:
+            meta = saves.get_meta(save_id)
+        except KeyError:
+            raise HTTPException(404, "存档不存在")
+        if not os.path.isfile(saves.save_path(save_id)):
+            raise HTTPException(404, "存档文件缺失")
+        _stop_sim()
+        e = eng()
+        if e.save_id == save_id:
+            return {"ok": True, "msg": "已经是当前这一局", "save": e.save_info(),
+                    "state": e.state_summary()}
+        e.step_mode = False
+        e.frames = []
+        e._archive_now(e.current_round)      # noqa: SLF001  先把当前局收尾
+        try:
+            e.session.close()
+        except Exception:
+            pass
+        db_engine.dispose()                  # 断开句柄，否则 Windows 上复制后仍读旧文件
+        saves.load_into_live(save_id)
+        new_engine = make_engine(SessionLocal(), e.agent)
+        new_engine.bind_save(saves.get_meta(save_id))
+        app.state.engine = new_engine
+        return {"ok": True, "msg": f"已载入「{new_engine.save_name}」，从第 {new_engine.current_round} 回合继续",
+                "save": new_engine.save_info(), "state": new_engine.state_summary()}
+
+    @app.post("/api/saves/{save_id}/rename")
+    async def saves_rename(save_id: str, request: Request):
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        try:
+            meta = saves.rename(save_id, str((data or {}).get("name") or ""))
+        except KeyError:
+            raise HTTPException(404, "存档不存在")
+        except ValueError as ex:
+            raise HTTPException(400, str(ex))
+        e = eng()
+        if e.save_id == save_id:
+            e.save_name = meta["name"]
+        return {"ok": True, "save": meta}
+
+    @app.delete("/api/saves/{save_id}")
+    async def saves_delete(save_id: str):
+        e = eng()
+        if e.save_id == save_id:
+            raise HTTPException(400, "当前正在玩的这一局不能删除，请先开始新的一局或载入其他存档")
+        ok = saves.delete(save_id)
+        if not ok:
+            raise HTTPException(404, "存档不存在")
+        return {"ok": True, "msg": "存档已删除"}
+
+    # ---------- 回放（只读读存档文件，不动活跃库）----------
+    @app.get("/api/replay/{save_id}")
+    async def replay_meta(save_id: str):
+        try:
+            return saves.read_meta(save_id)
+        except KeyError:
+            raise HTTPException(404, "存档不存在")
+        except FileNotFoundError:
+            raise HTTPException(404, "存档文件缺失")
+
+    @app.get("/api/replay/{save_id}/round/{round_no}")
+    async def replay_round(save_id: str, round_no: int):
+        try:
+            return saves.read_round(save_id, round_no)
+        except FileNotFoundError:
+            raise HTTPException(404, "存档文件缺失")
 
     # ---------- 状态 / 角色 ----------
     @app.get("/api/state")
@@ -731,6 +840,22 @@ def register_routes(app: FastAPI) -> None:
         await bus.publish({"type": "state", **e.state_summary()})
         return {"ok": True, "msg": f"已删除角色 {name}（历史消息保留）",
                 "state": e.state_summary()}
+
+    # ---------- 页面：首页 / 游玩（仪表盘）/ 回放 ----------
+    # 项目用 StaticFiles 挂在 "/"，这里在挂载之前注册三个入口，优先级更高。
+    _STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+    @app.get("/", include_in_schema=False)
+    async def page_home():
+        return FileResponse(os.path.join(_STATIC, "home.html"))
+
+    @app.get("/play", include_in_schema=False)
+    async def page_play():
+        return FileResponse(os.path.join(_STATIC, "index.html"))
+
+    @app.get("/replay", include_in_schema=False)
+    async def page_replay():
+        return FileResponse(os.path.join(_STATIC, "replay.html"))
 
     # ---------- WebSocket 实时推送 ----------
     @app.websocket("/ws")

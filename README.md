@@ -14,10 +14,28 @@ pip install -r requirements.txt
 python run.py
 ```
 
-打开浏览器访问 **http://127.0.0.1:8000** 即可看到仪表盘。
+打开浏览器访问 **http://127.0.0.1:8000** 即可看到首页。
 
 > 默认 **自动模式**：没配 Key 的角色走离线 Mock（不调用任何外部 API，离线即可完整运行与演示），
 > 配了 Key 的角色自动走真实模型——无需再手动开关 Mock。
+
+## 首页：游玩 / 回放
+
+`/` 是首页，两个入口：
+
+- **⚔ 游玩** → 弹窗里可以「开始本剧」（给这一局起名字）或「调取本地存档继续玩」。
+- **🎬 回放** → 选任意一局本地存档，逐回合重看当时的对话、事件与财富榜。
+
+存档就是一个独立的 SQLite 文件，放在 `backend/app/data/saves/<id>.db`：
+
+| 机制 | 说明 |
+|---|---|
+| 自动归档 | 每跑完一回合，整库（角色/消息/事件/快照）自动落盘到本局存档，关掉服务也不丢进度 |
+| 重开一局 | 开始新剧会先给当前局收尾归档，再开新的；旧局文件原地保留 |
+| 重置世界 | 同样先归档再重开，**历史永远不会被删除**，随时能回放 |
+| 回放 | 只读打开存档文件，完全不影响正在玩的那一局 |
+
+> 存档目录已被 `.gitignore` 排除——里面有角色表（含你填的 API Key），不会上传到仓库。
 
 ## 控制台操作（仪表盘右上角）
 
@@ -26,7 +44,8 @@ python run.py
 | ▶ 开始 | 启动实时流式模拟（每 2 秒一回合，可在 `config.py` 调 `TICK_INTERVAL`） |
 | ⏸ 暂停 | 暂停模拟 |
 | ⏭ 单步 | 手动推进一回合（需先暂停） |
-| ⟲ 重置 | 清空世界并重新生成 16 个角色 |
+| ⟲ 重置 | 清空世界重新开局（当前局自动归档，历史保留） |
+| 🏠 首页 | 回到首页，切换存档或回放 |
 
 ## 接入真实多阵营大模型
 
@@ -85,12 +104,16 @@ backend/
     engine/
       actions.py       # 动作校验与执行（说话≠行动落地处）
       world.py         # 游戏循环、观察构造、淘汰、快照、实时推送
-    api.py             # REST 控制/查询 + WebSocket
+    api.py             # REST 控制/查询 + WebSocket + 存档/回放接口
+    saves.py           # 本地存档：每回合归档、载入、回放读取
     main.py            # FastAPI 装配 + 托管前端
-    static/index.html  # React + ECharts 仪表盘（零构建）
+    static/home.html   # 首页：游玩（开始本剧 / 读取存档）与回放
+    static/index.html  # 仪表盘（零构建原生 JS + SVG）
+    static/replay.html # 回放播放器
   run.py               # 启动入口
   test_headless.py     # 无头验证脚本（python test_headless.py）
-data/world.db          # SQLite 数据库（自动生成）
+  app/data/world.db    # SQLite 活跃库（自动生成）
+  app/data/saves/      # 每局一个 .db 存档（自动生成，git 忽略）
 docs/DESIGN.md         # 完整设计梳理
 ```
 

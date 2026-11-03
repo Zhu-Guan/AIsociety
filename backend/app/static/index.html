@@ -506,7 +506,9 @@ function connectWS(){
       else if (d.type === "round"){
         state.running = d.running;
         applyMeta(d);
-        state.summary = {round:d.round, alive_count:d.alive_count, running:d.running, characters:d.characters};
+        state.summary = {round:d.round, alive_count:d.alive_count, running:d.running,
+                         save: d.save || (state.summary && state.summary.save) || null,
+                         characters:d.characters};
         (d.messages||[]).forEach(m => state.messages.push(m));
         state.messages = state.messages.slice(-600);
         (d.events||[]).forEach(e => state.events.unshift(e));
@@ -693,7 +695,10 @@ async function resetCatalog(){
 function headerHTML(){
   const s = state.summary;
   const live = state.llmMode === "live";
-  return `<h1>🜂 AI 虚拟社会模拟</h1>
+  const sv = (s && s.save) || {};
+  return `<a href="/" title="返回首页（选择游玩 / 回放）" style="text-decoration:none"><button>🏠 首页</button></a>
+    <h1>🜂 AI 虚拟社会模拟</h1>
+    <span class="pill" title="本局名称（每回合自动归档到本地存档，重置不会删除历史）">本局 <b>${esc(sv.name || "未命名局")}</b></span>
     <span class="pill">回合 <b>${s ? s.round : "-"}</b></span>
     <span class="pill">存活 <b>${s ? s.alive_count : "-"}</b>/${state.totalChars}</span>
     <span class="pill">状态 <b style="color:${state.running ? "var(--good)" : "var(--muted)"}">${state.running ? "运行中" : "已暂停"}</b></span>
