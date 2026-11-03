@@ -217,6 +217,38 @@ def save_jobs(session, items: list) -> None:
     _save_catalog(session, "job", items)
 
 
+# ---------- 名册（阵容）存储 ----------
+# 用户可以把「当前有哪些角色、各用什么模型/性格/目标」保存成自己的默认阵容，
+# 「重置世界」时按这份阵容重建，而不是回到内置的 CAMPS 默认名册。
+ROSTER_KEY = "roster:saved"
+
+
+def load_roster(session) -> list:
+    """读取用户保存的阵容；没有保存过则返回 []（调用方回退到内置 make_roster）。"""
+    row = session.get(KV, ROSTER_KEY)
+    if row is not None and row.value:
+        try:
+            data = json.loads(row.value)
+            if isinstance(data, list) and data:
+                return [dict(it) for it in data if isinstance(it, dict) and it.get("name")]
+        except (ValueError, TypeError):
+            pass
+    return []
+
+
+def save_roster(session, items: list) -> None:
+    items = [dict(it) for it in (items or []) if it.get("name")]
+    session.merge(KV(key=ROSTER_KEY, value=json.dumps(items, ensure_ascii=False)))
+    session.commit()
+
+
+def clear_roster(session) -> None:
+    row = session.get(KV, ROSTER_KEY)
+    if row is not None:
+        session.delete(row)
+        session.commit()
+
+
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _migrate()

@@ -170,6 +170,10 @@
   .api-form label{display:flex;flex-direction:column;gap:2px;color:var(--muted);}
   .api-form input{width:100%;box-sizing:border-box;background:#0e1116;border:1px solid var(--line);
     border-radius:6px;color:var(--text);padding:5px 7px;font-size:12px;}
+  .api-form select{width:100%;box-sizing:border-box;background:#0e1116;border:1px solid var(--line);
+    border-radius:6px;color:var(--text);padding:5px 7px;font-size:12px;}
+  .api-form label > div{min-width:0;}
+  .api-form label > div > *{min-width:0;}
   .modal-foot{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line);}
   .modal-foot .spacer{margin-left:auto;}
   .mlegend{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;}
@@ -219,6 +223,10 @@
   .col-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);flex:none;}
   .col-head h2{border:0;padding:0;flex:1;}
   .col-head button{padding:3px 9px;font-size:11px;}
+  .roster-note{padding:6px 12px;font-size:11px;color:var(--muted);background:var(--panel2);
+    border-bottom:1px solid var(--line);flex:none;line-height:1.5;}
+  .roster-note b{color:var(--text);}
+  .roster-note a{color:var(--accent);cursor:pointer;text-decoration:underline;margin-left:4px;}
   /* 配置弹窗 / 表单 */
   .cfg-note{background:var(--panel2);border:1px solid var(--line);border-radius:8px;
     padding:9px 11px;font-size:11px;line-height:1.7;color:var(--muted);margin-bottom:10px;}
@@ -238,7 +246,8 @@
     border-radius:8px;padding:9px 11px;margin-bottom:10px;font-size:12px;}
   .form-row{display:flex;flex-direction:column;gap:4px;margin-bottom:9px;font-size:11px;color:var(--muted);}
   .form-row input,.form-row select{background:#0e1116;border:1px solid var(--line);border-radius:6px;
-    color:var(--text);padding:6px 8px;font-size:13px;}
+    color:var(--text);padding:6px 8px;font-size:13px;min-width:0;}
+  .form-row > div{min-width:0;}
   .modal-card.wide{width:540px;}
   /* 逐过程播放器 */
   .stepbox{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:10px;}
@@ -298,8 +307,14 @@
     <div class="modal-body">
       <div class="cfg-note">仅在<b>模拟暂停</b>时可增删角色；运行中按钮会禁用并提示先暂停。新角色从下一回合开始自主决策。</div>
       <div class="form-row">角色名（唯一）<input id="cf_name" type="text" placeholder="例如 GPT-04"></div>
-      <div class="form-row">阵营<select id="cf_camp"></select></div>
-      <div class="form-row">模型（留空则自动用该阵营默认模型）<input id="cf_model" type="text" placeholder="自动"></div>
+      <div class="form-row">阵营<select id="cf_camp" onchange="fillModelOptions()"></select></div>
+      <div class="form-row">模型（下拉选择，或直接填任意模型 ID）
+        <div style="display:flex;gap:6px">
+          <select id="cf_model_pick" onchange="pickModel('cf_model_pick','cf_model')" style="flex:0 0 46%"></select>
+          <input id="cf_model" type="text" placeholder="留空 = 该阵营默认模型" style="flex:1">
+        </div>
+      </div>
+      <div class="form-row">Base URL（留空 = 该阵营默认接口）<input id="cf_base" type="text" placeholder="例如 https://api.example.com/v1"></div>
       <div class="form-row">目标（逗号分隔，留空则随机）<input id="cf_goals" type="text" placeholder="生存、积累财富"></div>
       <div class="form-row">性格 野心 / 风险 / 合作（0~1，留空随机）
         <div style="display:flex;gap:6px">
@@ -346,6 +361,7 @@ const state = {
   marketStatus:null, dailyStock:2,
   jobs:[], jobReport:[], backpackSlots:20, stackMax:5, jobApPerDay:2, llmMode:"mock",
   medicineMenu:[], medStock:2, maxHp:100, totalChars:16, liveCount:0, config:null, llmTimer:null,
+  roster:null, models:null,
   apCosts:null, mapOpen:true,
   weaponsMenu:[], weaponStock:2,
   stepMode:false, frame:null, frameIndex:0, frameTotal:0
@@ -410,7 +426,54 @@ async function loadState(){
     state.summary = s; state.running = s.running;
     applyMeta(s);
     await refresh();
+    loadRoster();
+    loadModels().then(() => { if (state.summary) render(); });
   } catch(e){ console.error(e); }
+}
+
+/* ---------- 阵容（名册）与模型预设 ---------- */
+async function loadRoster(){
+  try {
+    state.roster = await fetchJSON("/api/roster");
+    if (state.summary) render();
+  } catch(e){ /* 后端旧版本没有该接口时静默忽略 */ }
+}
+async function saveRoster(){
+  try {
+    const r = await fetchJSON("/api/roster/save", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"});
+    state.log = [r.msg || `已保存阵容（${r.count} 人）`, ...state.log].slice(0, 8);
+    await loadRoster();
+    alert(`✅ 已保存阵容：${r.count} 个角色\n\n以后点「重置」会按这份名单重建（模型/性格/目标一并保留），不会再回到内置名册。`);
+  } catch(e){ alert("保存阵容失败：" + e.message); }
+}
+async function clearRoster(){
+  if (!confirm("清除已保存的阵容？\n\n之后重置会回到内置默认名册（每个阵营按 CAMPS 里的人数生成）。")) return;
+  try {
+    const r = await fetchJSON("/api/roster/clear", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"});
+    state.log = [r.msg || "已清除保存的阵容", ...state.log].slice(0, 8);
+    await loadRoster();
+  } catch(e){ alert("操作失败：" + e.message); }
+}
+async function loadModels(){
+  if (state.models) return state.models;
+  try { state.models = await fetchJSON("/api/models"); }
+  catch(e){ state.models = {defaults:{}, presets:{}}; }
+  return state.models;
+}
+function modelPickOptions(camp){
+  const ms = (state.models && state.models.presets && state.models.presets[camp]) || [];
+  return `<option value="">从列表选择…</option>` +
+    ms.map(m => `<option value="${esc(m.id)}">${esc(m.label || m.id)}</option>`).join("");
+}
+// 从下拉里选一个模型 → 填进旁边的文本框（文本框仍可自由改成任意 ID）
+function pickModel(selId, inpId){
+  const sel = document.getElementById(selId);
+  const inp = document.getElementById(inpId);
+  if (!sel || !inp) return;
+  const v = sel.value;
+  if (!v) return;
+  inp.value = v;
+  sel.value = "";   // 复位成「从列表选择…」，方便连续挑选
 }
 
 function connectWS(){
@@ -663,9 +726,15 @@ function charactersHTML(){
       <div class="bar"><i style="width:${Math.min(100,(c.action_points/c.action_points_max)*100)}%;background:#58a6ff"></i></div>
     </div>`;
   }).join("");
+  const rs = state.roster;
+  const rosterNote = !rs ? "" : (rs.is_custom
+    ? `<div class="roster-note">📌 已保存阵容 <b>${rs.saved_count}</b> 人 · 重置将按此重建 <a onclick="clearRoster()">恢复内置</a></div>`
+    : `<div class="roster-note">内置阵容（当前 <b>${rs.current_count}</b> 人）· 增删后点「💾 阵容」存为默认 <a onclick="saveRoster()">立即保存</a></div>`);
   return `<div class="col-head"><h2>角色（${chars.length}）</h2>
+      <button onclick="saveRoster()" title="把当前角色名单（含模型/性格/目标）保存为默认阵容，重置世界时按它重建">💾 阵容</button>
       <button ${canEdit?'':'disabled title="请先暂停模拟" style="opacity:.45;cursor:not-allowed"'} onclick="openCharEditor()">＋ 添加角色</button>
     </div>
+    ${rosterNote}
     <div class="body" id="leftBody"><div class="grid-cards">${cards || '<div class="empty">暂无数据</div>'}</div></div>`;
 }
 
@@ -1070,7 +1139,12 @@ function drawerDetailHTML(){
       <div class="dsub">🔑 角色 API 接入</div>
       <div style="font-size:11px;color:var(--muted);margin-bottom:6px">为这个角色单独指定模型接口；留空则沿用阵营默认 / 环境变量。密钥仅保存在本地库，不回显。</div>
       <div class="api-form">
-        <label>模型<input id="api_model" value="${esc(d.model || "")}" placeholder="如 qwen-plus / gpt-4o-mini"></label>
+        <label>模型
+          <div style="display:flex;gap:6px">
+            <select id="api_model_pick" onchange="pickModel('api_model_pick','api_model')" style="flex:0 0 46%">${modelPickOptions(d.camp)}</select>
+            <input id="api_model" value="${esc(d.model || "")}" placeholder="模型 ID" style="flex:1">
+          </div>
+        </label>
         <label>Base URL<input id="api_base" value="${esc(d.api_base_url || "")}" placeholder="如 https://api.example.com/v1"></label>
         <label>API Key<input id="api_key" type="password" placeholder="${d.api_key_set ? '已设置，留空则不修改' : '未设置'}"></label>
       </div>
@@ -1366,14 +1440,24 @@ async function saveConfig(){
 }
 
 /* ---------- 角色增删 ---------- */
-function openCharEditor(){
+async function openCharEditor(){
   if (state.running){ alert("请先点「⏸ 暂停」再增删角色"); return; }
+  await loadModels();
   const sel = document.getElementById("cf_camp");
   sel.innerHTML = Object.keys(CAMP_COLORS).map(k => `<option value="${k}">${k}</option>`).join("");
-  ["cf_name","cf_model","cf_goals","cf_amb","cf_risk","cf_coop"].forEach(id => {
-    document.getElementById(id).value = "";
+  ["cf_name","cf_model","cf_base","cf_goals","cf_amb","cf_risk","cf_coop"].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = "";
   });
+  fillModelOptions();
   document.getElementById("charModal").classList.add("open");
+}
+function fillModelOptions(){
+  const camp = document.getElementById("cf_camp").value;
+  const sel = document.getElementById("cf_model_pick");
+  if (sel) sel.innerHTML = modelPickOptions(camp);
+  const dflt = (state.models && state.models.defaults && state.models.defaults[camp]) || "";
+  const inp = document.getElementById("cf_model");
+  if (inp) inp.placeholder = dflt ? `留空 = ${dflt}` : "留空 = 该阵营默认模型";
 }
 function closeCharEditor(){ document.getElementById("charModal").classList.remove("open"); }
 async function saveChar(){
@@ -1382,8 +1466,10 @@ async function saveChar(){
     camp: document.getElementById("cf_camp").value,
   };
   const model = document.getElementById("cf_model").value.trim();
+  const baseUrl = document.getElementById("cf_base").value.trim();
   const goals = document.getElementById("cf_goals").value.trim();
   if (model) body.model = model;
+  if (baseUrl) body.base_url = baseUrl;
   if (goals) body.goals = goals;
   const p = {};
   [["cf_amb","ambition"],["cf_risk","risk"],["cf_coop","cooperation"]].forEach(([id,k]) => {
@@ -1431,6 +1517,10 @@ window.saveConfig = saveConfig;
 window.openCharEditor = openCharEditor;
 window.closeCharEditor = closeCharEditor;
 window.saveChar = saveChar;
+window.fillModelOptions = fillModelOptions;
+window.pickModel = pickModel;
+window.saveRoster = saveRoster;
+window.clearRoster = clearRoster;
 window.delChar = delChar;
 window.ctrl = ctrl;
 window.showDetail = showDetail;

@@ -25,7 +25,8 @@ from ..config import (
 )
 from ..db import (
     Alliance, Base, Character, Event, Message, Round, engine as db_engine, init_db,
-    load_jobs, load_menu, load_medicine, load_weapons,
+    load_jobs, load_menu, load_medicine, load_roster, load_weapons,
+    save_roster,
 )
 from .actions import (execute_actions, process_jobs, settle_gather, settle_market,
                       settle_pure_duels)
@@ -56,25 +57,33 @@ class WorldEngine:
         self._frame_sink = None     # 决斗引擎在每回合结束时回调，把逐回合战报追加进 frames
 
     # ---------- 初始化 / 重置 ----------
-    def initialize(self) -> None:
-        if self.session.query(Character).count() == 0:
-            roster = make_roster()
-            n = len(roster)
-            for i, item in enumerate(roster):
-                ang = (i / n) * 2 * math.pi
-                px = 50 + 34 * math.cos(ang)
-                py = 50 + 34 * math.sin(ang)
-                c = Character(
-                    name=item["name"], camp=item["camp"], model=item["model"],
-                    personality=item["personality"], goals=item["goals"],
-                    gold=self.rng.randint(*INIT_GOLD_RANGE),
-                    food=INIT_FOOD, hp=INIT_HP, status="alive", alive=True,
-                    trust={}, notes=[], backpack=[], job={},
-                    action_points=AP_PER_TURN, action_points_max=AP_PER_TURN,
-                    pos_x=px, pos_y=py, current_action="😶 静观",
-                )
-                self.session.add(c)
-            self.session.commit()
+    def initialize(self, roster: list | None = None) -> None:
+        """建角色。roster 为空时：优先用用户保存的阵容，否则用内置名册。"""
+        if self.session.query(Character).count() > 0:
+            return
+        if roster is None:
+            roster = load_roster(self.session) or make_roster()
+        from ..config import CAMPS as _CAMPS
+        n = max(1, len(roster))
+        for i, item in enumerate(roster):
+            ang = (i / n) * 2 * math.pi
+            px = 50 + 34 * math.cos(ang)
+            py = 50 + 34 * math.sin(ang)
+            camp = item.get("camp") or "GPT"
+            model = (item.get("model") or _CAMPS.get(camp, {}).get("model") or "")
+            c = Character(
+                name=item["name"], camp=camp, model=model,
+                personality=item.get("personality") or {},
+                goals=item.get("goals") or [],
+                gold=self.rng.randint(*INIT_GOLD_RANGE),
+                food=INIT_FOOD, hp=INIT_HP, status="alive", alive=True,
+                trust={}, notes=[], backpack=[], job={},
+                action_points=AP_PER_TURN, action_points_max=AP_PER_TURN,
+                pos_x=px, pos_y=py, current_action="😶 静观",
+            )
+            c.api_base_url = item.get("base_url") or ""
+            self.session.add(c)
+        self.session.commit()
 
     def reset(self) -> None:
         # 重置前先保留每个角色的「模型 / Base URL / API Key」。
@@ -90,14 +99,20 @@ class WorldEngine:
                 }
         except Exception:
             keep = {}
+        # 名册同样存在 KV 表里，清表会一起删掉，这里先取出来，重置后回写。
+        saved_roster = load_roster(self.session)
         for tbl in reversed(Base.metadata.sorted_tables):
             self.session.execute(tbl.delete())
         self.session.commit()
+        # 清空 identity map：行被删后主键会从 1 重新分配，旧对象残留会触发 SAWarning
+        self.session.expunge_all()
         self.current_round = 0
         self.running = False
         self.market_status = None
         self.job_report = []
-        self.initialize()
+        self.initialize(roster=saved_roster or None)
+        if saved_roster:
+            save_roster(self.session, saved_roster)
         if keep:
             for c in self.session.query(Character).all():
                 k = keep.get(c.name)

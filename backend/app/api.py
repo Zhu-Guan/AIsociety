@@ -5,7 +5,10 @@ import os
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from .bus import bus
-from .db import Alliance, Character, Event, Message, Round, SessionLocal, fill_stock
+from .db import (
+    Alliance, Character, Event, Message, Round, SessionLocal, clear_roster, fill_stock,
+    load_roster, save_roster,
+)
 
 
 def _config_snapshot() -> dict:
@@ -574,6 +577,57 @@ def register_routes(app: FastAPI) -> None:
         finally:
             s.close()
 
+    # ---------- 名册（阵容）：把当前角色列表保存为默认，重置时按它重建 ----------
+    @app.get("/api/roster")
+    async def get_roster():
+        s = SessionLocal()
+        try:
+            saved = load_roster(s)
+            cur = [{"name": c.name, "camp": c.camp, "model": c.model or "",
+                    "alive": c.alive, "status": c.status}
+                   for c in s.query(Character).order_by(Character.id).all()]
+            return {"saved": saved, "saved_count": len(saved), "is_custom": bool(saved),
+                    "current": cur, "current_count": len(cur)}
+        finally:
+            s.close()
+
+    @app.post("/api/roster/save")
+    async def save_roster_endpoint():
+        """把当前角色（含已淘汰的，重置会全部复活）保存成默认阵容。"""
+        s = SessionLocal()
+        try:
+            chars = s.query(Character).order_by(Character.id).all()
+            if not chars:
+                raise HTTPException(400, "当前没有任何角色，无法保存阵容")
+            items = [{
+                "name": c.name, "camp": c.camp, "model": c.model or "",
+                "base_url": c.api_base_url or "",
+                "personality": c.personality or {}, "goals": c.goals or [],
+            } for c in chars]
+            save_roster(s, items)
+            return {"ok": True, "count": len(items),
+                    "names": [i["name"] for i in items],
+                    "msg": f"已保存 {len(items)} 个角色的阵容，下次重置将按此重建"}
+        finally:
+            s.close()
+
+    @app.post("/api/roster/clear")
+    async def clear_roster_endpoint():
+        """清除已保存阵容，重置时回到内置名册（CAMPS 默认 16 人）。"""
+        s = SessionLocal()
+        try:
+            clear_roster(s)
+            return {"ok": True, "msg": "已清除保存的阵容，重置将回到内置默认名册"}
+        finally:
+            s.close()
+
+    # ---------- 模型预设（前端下拉选择用）----------
+    @app.get("/api/models")
+    async def get_models():
+        from .config import CAMPS, MODEL_PRESETS
+        return {"defaults": {k: v.get("model", "") for k, v in CAMPS.items()},
+                "presets": MODEL_PRESETS}
+
     # ---------- 角色增删（仅模拟暂停时允许）----------
     @app.get("/api/characters")
     async def list_characters():
@@ -619,6 +673,7 @@ def register_routes(app: FastAPI) -> None:
         if not isinstance(goals, list) or not goals:
             goals = rng.sample(GOALS_POOL, k=rng.randint(2, 3))
         model = str(data.get("model") or CAMPS[camp]["model"])
+        base_url = str(data.get("base_url") or "").strip()
         s = SessionLocal()
         try:
             if s.query(Character).filter_by(name=name).first():
@@ -632,10 +687,12 @@ def register_routes(app: FastAPI) -> None:
                 pos_x=50 + 30 * rng.uniform(-1, 1), pos_y=50 + 30 * rng.uniform(-1, 1),
                 current_action="😶 静观",
             )
+            c.api_base_url = base_url
             s.add(c)
             s.commit()
             e.session.expire_all()
-            payload = {"name": c.name, "camp": c.camp, "model": c.model}
+            payload = {"name": c.name, "camp": c.camp, "model": c.model,
+                       "api_base_url": c.api_base_url or ""}
         finally:
             s.close()
         await bus.publish({"type": "state", **e.state_summary()})

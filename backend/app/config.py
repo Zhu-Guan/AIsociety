@@ -158,6 +158,49 @@ CAMPS: Dict[str, Dict] = {
 
 GOALS_POOL = ["生存", "积累财富", "建立联盟", "称霸世界", "独占资源", "扶持同伴", "复仇"]
 
+# ---- 模型预设（前端「模型」下拉里可选项，仅作建议；填任意服务商模型 ID 也支持）----
+# 每个阵营给一组常用 ID；同名阵营的不同版本（如 DeepSeek 的 v4.1 / 1Pro）都在这里列出来，
+# 选了就写进该角色的 model 字段。列表里没有的，前端选「自定义…」直接填 ID 即可。
+MODEL_PRESETS: Dict[str, List[Dict]] = {
+    "GPT": [
+        {"id": "gpt-4o-mini", "label": "gpt-4o-mini（便宜·快）"},
+        {"id": "gpt-4o", "label": "gpt-4o"},
+        {"id": "gpt-4.1", "label": "gpt-4.1"},
+        {"id": "gpt-4.1-mini", "label": "gpt-4.1-mini"},
+        {"id": "o4-mini", "label": "o4-mini（推理）"},
+    ],
+    "DeepSeek": [
+        {"id": "deepseek-chat", "label": "deepseek-chat（通用对话）"},
+        {"id": "deepseek-reasoner", "label": "deepseek-reasoner（推理 R1）"},
+        {"id": "deepseek-v4.1", "label": "deepseek-v4.1"},
+        {"id": "deepseek-1pro", "label": "deepseek-1pro（1 Pro）"},
+    ],
+    "Kimi": [
+        {"id": "moonshot-v1-8k", "label": "moonshot-v1-8k"},
+        {"id": "moonshot-v1-32k", "label": "moonshot-v1-32k"},
+        {"id": "moonshot-v1-128k", "label": "moonshot-v1-128k"},
+        {"id": "kimi-latest", "label": "kimi-latest"},
+    ],
+    "Qwen": [
+        {"id": "qwen-plus", "label": "qwen-plus"},
+        {"id": "qwen-max", "label": "qwen-max"},
+        {"id": "qwen-turbo", "label": "qwen-turbo（快）"},
+        {"id": "qwen-long", "label": "qwen-long（长上下文）"},
+    ],
+    "Claude": [
+        {"id": "claude-3-5-sonnet", "label": "claude-3-5-sonnet"},
+        {"id": "claude-3-5-haiku", "label": "claude-3-5-haiku（快）"},
+        {"id": "claude-3-7-sonnet", "label": "claude-3-7-sonnet"},
+        {"id": "claude-sonnet-4", "label": "claude-sonnet-4"},
+    ],
+    "Gemini": [
+        {"id": "gemini-1.5-flash", "label": "gemini-1.5-flash"},
+        {"id": "gemini-1.5-pro", "label": "gemini-1.5-pro"},
+        {"id": "gemini-2.0-flash", "label": "gemini-2.0-flash"},
+        {"id": "gemini-2.5-pro", "label": "gemini-2.5-pro"},
+    ],
+}
+
 CAMP_COLORS = {
     "GPT": "#10a37f", "DeepSeek": "#4d6bfe", "Kimi": "#ff7a45",
     "Qwen": "#9b59b6", "Claude": "#d97757", "Gemini": "#4285f4",
