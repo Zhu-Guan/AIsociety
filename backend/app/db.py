@@ -11,7 +11,8 @@ from sqlalchemy.orm import (
 )
 
 from .config import (
-    DB_URL, JOBS, MEDICINE_MENU, RESTAURANT_MENU, WEAPON_MENU,
+    DAILY_STOCK, DB_URL, JOBS, MED_DAILY_STOCK, MEDICINE_MENU,
+    RESTAURANT_MENU, WEAPON_DAILY_STOCK, WEAPON_MENU,
 )
 
 engine = create_engine(DB_URL, future=True, connect_args={"check_same_thread": False, "timeout": 30})
@@ -59,6 +60,9 @@ class Character(Base):
     current_action: Mapped[str] = mapped_column(String(40), default="😶 静观")  # 当前回合正在做的事
     backpack: Mapped[list] = mapped_column(JSON, default=list)            # 背包格子：[{name,icon,restore,count}, ...]，最多 BACKPACK_SLOTS 格，单格 count<=STACK_MAX
     job: Mapped[dict] = mapped_column(JSON, default=dict)                 # 当前工作：{name,icon,duration,daily_wage,bonus,food_cost,done,remaining}；空 {} 表示无工作
+    death_cause: Mapped[str] = mapped_column(String(160), default="")     # 死因（被谁击杀 / 饿死 / 力竭等），仅淘汰角色有意义
+    api_base_url: Mapped[str] = mapped_column(String(300), default="")    # 该角色专属 API Base URL（留空则用阵营默认）
+    api_key: Mapped[str] = mapped_column(String(400), default="")         # 该角色专属 API Key（留空则用环境变量）
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -140,16 +144,39 @@ def _catalog_key(kind: str) -> str:
     return "catalog:" + kind
 
 
+# 各可售目录的默认「今日库存」（每回合重置），用于条目未单独填写 stock 时回退
+_STOCK_DEFAULTS = {"food": DAILY_STOCK, "medicine": MED_DAILY_STOCK,
+                   "weapon": WEAPON_DAILY_STOCK}
+
+
+def fill_stock(kind: str, items: list) -> list:
+    """为可售目录条目补齐/规范化 stock（今日库存）；工作等无库存目录原样返回。
+
+    条目自带 stock 时以条目为准，缺失或非法时回退到该目录的全局默认值。
+    """
+    d = _STOCK_DEFAULTS.get(kind)
+    out = []
+    for it in (items or []):
+        it = dict(it)
+        if d is not None:
+            try:
+                it["stock"] = max(0, int(it.get("stock", d)))
+            except (TypeError, ValueError):
+                it["stock"] = d
+        out.append(it)
+    return out
+
+
 def _load_catalog(session, kind: str, defaults: list) -> list:
     row = session.get(KV, _catalog_key(kind))
     if row is not None and row.value:
         try:
             data = json.loads(row.value)
             if isinstance(data, list) and data:
-                return data
+                return fill_stock(kind, data)
         except (ValueError, TypeError):
             pass
-    return [dict(d) for d in defaults]
+    return fill_stock(kind, [dict(d) for d in defaults])
 
 
 def _save_catalog(session, kind: str, items: list) -> None:
@@ -207,6 +234,9 @@ def _migrate() -> None:
             ("current_action", "TEXT DEFAULT '😶 静观'"),
             ("backpack", "TEXT DEFAULT '[]'"),
             ("job", "TEXT DEFAULT '{}'"),
+            ("death_cause", "TEXT DEFAULT ''"),
+            ("api_base_url", "TEXT DEFAULT ''"),
+            ("api_key", "TEXT DEFAULT ''"),
         ]:
             if col not in cols:
                 conn.execute(text(f"ALTER TABLE characters ADD COLUMN {col} {ddl}"))

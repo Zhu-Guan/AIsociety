@@ -158,6 +158,10 @@
   .edit-row label{font-size:11px;color:var(--muted);display:flex;flex-direction:column;gap:2px;}
   .edit-row input{width:64px;background:#0e1116;border:1px solid var(--line);border-radius:6px;color:var(--text);
     padding:4px 6px;font-size:13px;}
+  .api-form{display:grid;gap:6px;font-size:12px;margin-bottom:6px;}
+  .api-form label{display:flex;flex-direction:column;gap:2px;color:var(--muted);}
+  .api-form input{width:100%;box-sizing:border-box;background:#0e1116;border:1px solid var(--line);
+    border-radius:6px;color:var(--text);padding:5px 7px;font-size:12px;}
   .modal-foot{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line);}
   .modal-foot .spacer{margin-left:auto;}
   .mlegend{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;}
@@ -481,17 +485,49 @@ function setHistoryScope(scope){
     .catch(() => {});
 }
 
+/* ---------- 角色专属 API 接入（在角色详情里填写）---------- */
+async function saveCharApi(name){
+  const model = (document.getElementById("api_model") || {}).value || "";
+  const base = (document.getElementById("api_base") || {}).value || "";
+  const key = (document.getElementById("api_key") || {}).value || "";
+  const body = {model: model.trim(), base_url: base.trim()};
+  if (key.trim()) body.api_key = key.trim();   // 留空 = 不修改已存 Key
+  try {
+    const r = await fetchJSON("/api/characters/" + encodeURIComponent(name) + "/api",
+      {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    if (state.detail && state.detail.name === name){
+      state.detail.model = r.model;
+      state.detail.api_base_url = r.api_base_url;
+      state.detail.api_key_set = r.api_key_set;
+    }
+    renderDrawer();
+    alert("已保存 " + name + " 的 API 配置" + (r.api_key_set ? "（Key 已设置）" : "（未设置 Key，将用阵营默认）"));
+  } catch(e){ alert("保存失败：" + e.message); }
+}
+async function clearCharApi(name){
+  if (!confirm("确定清除 " + name + " 的 API Key？（之后回退到阵营环境变量）")) return;
+  try {
+    const r = await fetchJSON("/api/characters/" + encodeURIComponent(name) + "/api",
+      {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({clear_key:true})});
+    if (state.detail && state.detail.name === name) state.detail.api_key_set = r.api_key_set;
+    renderDrawer();
+  } catch(e){ alert("清除失败：" + e.message); }
+}
+
 /* ---------- 通用目录编辑（餐厅/医院/武器库/工种，可增删改，相册式）---------- */
 const CATALOG_SCHEMA = {
   food:     {title:"🍽 编辑餐厅菜单", kind:"food", fields:[
     {k:"icon",label:"图标",w:46,type:"text"}, {k:"name",label:"名称",w:84,type:"text"},
-    {k:"price",label:"价格",w:60,type:"number"}, {k:"restore",label:"饱食度",w:60,type:"number"}]},
+    {k:"price",label:"价格",w:60,type:"number"}, {k:"restore",label:"饱食度",w:60,type:"number"},
+    {k:"stock",label:"今日库存",w:64,type:"number"}]},
   medicine: {title:"🏥 编辑医院药品", kind:"medicine", fields:[
     {k:"icon",label:"图标",w:46,type:"text"}, {k:"name",label:"名称",w:84,type:"text"},
-    {k:"price",label:"价格",w:60,type:"number"}, {k:"heal",label:"回血",w:60,type:"number"}]},
+    {k:"price",label:"价格",w:60,type:"number"}, {k:"heal",label:"回血",w:60,type:"number"},
+    {k:"stock",label:"今日库存",w:64,type:"number"}]},
   weapon:   {title:"🗡 编辑武器库", kind:"weapon", fields:[
     {k:"icon",label:"图标",w:46,type:"text"}, {k:"name",label:"名称",w:84,type:"text"},
-    {k:"price",label:"价格",w:60,type:"number"}, {k:"damage",label:"伤害",w:60,type:"number"}]},
+    {k:"price",label:"价格",w:60,type:"number"}, {k:"damage",label:"伤害",w:60,type:"number"},
+    {k:"stock",label:"今日库存",w:64,type:"number"}]},
   job:      {title:"💼 编辑城镇工种", kind:"job", fields:[
     {k:"icon",label:"图标",w:46,type:"text"}, {k:"name",label:"名称",w:84,type:"text"},
     {k:"duration",label:"工期(天)",w:64,type:"number"}, {k:"daily_wage",label:"日薪",w:56,type:"number"},
@@ -540,6 +576,10 @@ function addCatItem(){
   const blank = {};
   sc.fields.forEach(f => blank[f.k] = f.type === "number" ? 0 : (f.k === "icon" ? "🍴" : ""));
   if(catKind !== "job") blank.id = Date.now() % 100000;
+  // 新增可售条目时给「今日库存」一个合理默认值（否则会变成 0 = 直接售罄）
+  if(catKind === "food") blank.stock = state.dailyStock || 2;
+  else if(catKind === "medicine") blank.stock = state.medStock || 2;
+  else if(catKind === "weapon") blank.stock = state.weaponStock || 2;
   catItems.push(blank); renderCat();
 }
 async function saveCatalog(){
@@ -602,6 +642,7 @@ function charactersHTML(){
       <div class="nm"><span class="badge" style="background:${color}">${esc(c.camp)}</span><span>${esc(c.name)}</span></div>
       <div class="mini"><span>金币 ${c.gold}</span><span>食物 ${c.food}/${MAX_FOOD}</span><span>生命 ${c.hp}</span><span>AP ${c.action_points}/${c.action_points_max}</span></div>
       <div class="mini"><span>🎒 ${slots}/${state.backpackSlots}格 · ${items}件</span><span>${act}</span></div>
+      ${(!c.alive && c.status === "dead") ? `<div class="mini" style="color:var(--bad)" title="${esc(c.death_cause||"已淘汰")}">🕯 ${esc((c.death_cause||"已淘汰").slice(0,20))}${(c.death_cause||"").length>20?"…":""}</div>` : ""}
       <div class="bar"><i style="width:${Math.min(100,c.gold/120*100)}%;background:#d29922"></i></div>
       <div class="bar"><i style="width:${Math.min(100,c.food/MAX_FOOD*100)}%;background:#3fb950"></i></div>
       <div class="bar"><i style="width:${Math.min(100,c.hp)}%;background:#f85149"></i></div>
@@ -769,16 +810,17 @@ function restaurantHTML(){
   if (report) (report.dishes||[]).forEach(d => { dishReport[d.name] = d; });
   const items = menu.map(m => {
     const dr = dishReport[m.name];
-    const left = dr ? dr.left : stock;
+    const st = dr ? dr.stock : (Number(m.stock) || stock);
+    const left = dr ? dr.left : st;
     const demand = dr ? dr.demand : 0;
     const topBid = dr ? dr.top_bid : 0;
-    const hot = demand > stock;
+    const hot = demand > st;
     return `
     <div class="dish">
       <span class="icon">${esc(m.icon || "🍴")}</span>
       <span class="dname">${esc(m.name)}</span>
       <div class="dmeta"><span class="dprice">💰 ${m.price}</span><span class="drestore">🍖 +${m.restore}</span></div>
-      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${stock}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
+      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${st}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
     </div>`;
   }).join("");
   const contested = report ? (report.dishes||[]).filter(d => d.demand > d.stock) : [];
@@ -814,15 +856,16 @@ function hospitalHTML(){
   if (report) (report.medicines || []).forEach(d => { medReport[d.name] = d; });
   const items = menu.map(m => {
     const dr = medReport[m.name];
-    const left = dr ? dr.left : stock;
+    const st = dr ? dr.stock : (Number(m.stock) || stock);
+    const left = dr ? dr.left : st;
     const demand = dr ? dr.demand : 0;
     const topBid = dr ? dr.top_bid : 0;
-    const hot = demand > stock;
+    const hot = demand > st;
     return `<div class="dish">
       <span class="icon">${esc(m.icon || "💊")}</span>
       <span class="dname">${esc(m.name)}</span>
       <div class="dmeta"><span class="dprice">💰 ${m.price}</span><span class="dheal">❤ +${m.heal}</span></div>
-      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${stock}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
+      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${st}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
     </div>`;
   }).join("");
   const contested = report ? (report.medicines || []).filter(d => d.demand > d.stock) : [];
@@ -861,16 +904,17 @@ function weaponShopHTML(){
   if (report) (report.weapons || []).forEach(d => { wReport[d.name] = d; });
   const items = menu.map(m => {
     const dr = wReport[m.name];
-    const left = dr ? dr.left : stock;
+    const st = dr ? dr.stock : (Number(m.stock) || stock);
+    const left = dr ? dr.left : st;
     const demand = dr ? dr.demand : 0;
     const topBid = dr ? dr.top_bid : 0;
-    const hot = demand > stock;
+    const hot = demand > st;
     return `
     <div class="dish">
       <span class="icon">${esc(m.icon || "🗡")}</span>
       <span class="dname">${esc(m.name)}</span>
       <div class="dmeta"><span class="dprice">💰 ${m.price}</span><span class="drestore">🗡 ${m.damage}</span></div>
-      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${stock}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
+      <div class="dstock ${hot?'hot':''}">今日剩 ${left}/${st}${hot ? ' · 🔥'+demand+'人抢' : ''}${topBid ? ' · 加价+'+topBid : ''}</div>
     </div>`;
   }).join("");
   const contested = report ? (report.weapons || []).filter(d => d.demand > d.stock) : [];
@@ -999,8 +1043,27 @@ function drawerDetailHTML(){
         <span class="k" style="color:var(--muted);width:auto">工作</span>
         <span>💼 ${esc(job.name)} 第 ${job.done}/${job.duration} 天 · 日薪 ${job.daily_wage} · 完工奖 +${job.bonus} · 每天 🍖-${job.food_cost} · 还剩 ${job.remaining} 天（锁定中）</span>
       </div>` : "";
-  const statusTxt = d.status === "alive" ? "存活" : "已淘汰";
+  const statusTxt = d.status === "alive" ? "存活" : "💀 已淘汰";
   const totalTxt = h ? (h.total >= 2000 ? "2000+" : h.total) : "…";
+  // 死因：仅对已淘汰角色显示
+  const deathRow = d.alive === false ? `
+      <div class="row" style="display:flex;gap:8px;font-size:12px;margin-top:6px;padding:7px 9px;border-radius:7px;background:rgba(248,81,73,.12);border:1px solid rgba(248,81,73,.35)">
+        <span style="color:var(--bad);white-space:nowrap">🕯 死因</span>
+        <span>${esc(d.death_cause || "已淘汰（未记录具体死因）")}</span>
+      </div>` : "";
+  // 角色专属 API 接入（留空沿用阵营默认；Key 不回显明文）
+  const apiForm = `
+      <div class="dsub">🔑 角色 API 接入</div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:6px">为这个角色单独指定模型接口；留空则沿用阵营默认 / 环境变量。密钥仅保存在本地库，不回显。</div>
+      <div class="api-form">
+        <label>模型<input id="api_model" value="${esc(d.model || "")}" placeholder="如 qwen-plus / gpt-4o-mini"></label>
+        <label>Base URL<input id="api_base" value="${esc(d.api_base_url || "")}" placeholder="如 https://api.example.com/v1"></label>
+        <label>API Key<input id="api_key" type="password" placeholder="${d.api_key_set ? '已设置，留空则不修改' : '未设置'}"></label>
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:4px">
+        <button style="padding:4px 10px;font-size:12px" onclick="saveCharApi('${esc(d.name)}')">💾 保存 API</button>
+        ${d.api_key_set ? `<button style="padding:4px 10px;font-size:12px" onclick="clearCharApi('${esc(d.name)}')">🗑 清除 Key</button>` : ""}
+      </div>`;
   return `<div class="drawer-head">
       <div class="avatar" style="background:${color}22;border:1px solid ${color}">${emoji}</div>
       <div>
@@ -1016,6 +1079,7 @@ function drawerDetailHTML(){
         <span>❤ 生命 <b style="color:var(--text)">${d.hp}</b></span>
         <span>⚡ AP <b style="color:var(--text)">${d.action_points}/${d.action_points_max}</b></span>
       </div>
+      ${deathRow}
       <div class="row" style="display:flex;gap:8px;font-size:12px;margin-top:4px">
         <span class="k" style="color:var(--muted);width:auto">目标</span><span>${(d.goals||[]).join("、")}</span>
       </div>
@@ -1030,6 +1094,7 @@ function drawerDetailHTML(){
         <span class="k" style="color:var(--muted);width:auto">性格</span>
         <span>野心 ${d.personality?.ambition} · 风险 ${d.personality?.risk} · 合作 ${d.personality?.cooperation}</span>
       </div>
+      ${apiForm}
 
       <div class="dsub">🎒 背包（${slots.length}/${state.backpackSlots} 格 · ${bpItems} 件 · 单格上限 ${state.stackMax}）</div>
       <div class="bp-grid">${bpGrid}</div>
@@ -1283,6 +1348,8 @@ window.addCatItem = addCatItem;
 window.delCatItem = delCatItem;
 window.toggleStepMode = toggleStepMode;
 window.stepNext = stepNext;
+window.saveCharApi = saveCharApi;
+window.clearCharApi = clearCharApi;
 window.openConfig = openConfig;
 window.closeConfig = closeConfig;
 window.saveConfig = saveConfig;

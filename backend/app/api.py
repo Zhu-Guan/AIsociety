@@ -5,7 +5,7 @@ import os
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from .bus import bus
-from .db import Alliance, Character, Event, Message, Round, SessionLocal
+from .db import Alliance, Character, Event, Message, Round, SessionLocal, fill_stock
 
 
 def _config_snapshot() -> dict:
@@ -197,6 +197,9 @@ def register_routes(app: FastAPI) -> None:
                 "personality": c.personality, "goals": c.goals,
                 "gold": c.gold, "food": c.food, "hp": c.hp,
                 "status": c.status, "alive": c.alive,
+                "death_cause": c.death_cause or "",
+                "api_base_url": c.api_base_url or "",
+                "api_key_set": bool((c.api_key or "").strip()),
                 "action_points": c.action_points,
                 "action_points_max": c.action_points_max,
                 "pos_x": c.pos_x, "pos_y": c.pos_y,
@@ -214,6 +217,48 @@ def register_routes(app: FastAPI) -> None:
             }
         finally:
             s.close()
+
+    # ---------- 单个角色专属 API 配置（在角色详情里填写/修改）----------
+    @app.post("/api/characters/{name}/api")
+    async def update_character_api(name: str, request: Request):
+        """保存某角色专属的模型 / Base URL / API Key。
+
+        - 留空字段表示「不修改」；`clear_key=true` 明确清除已存的 Key。
+        - Key 只写入本地 SQLite（已被 .gitignore 排除），接口不回显明文，仅返回是否已设置。
+        - 保存后清空 LLM 客户端缓存，下一次决策立即使用新配置。
+        """
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        s = SessionLocal()
+        try:
+            c = s.query(Character).filter_by(name=name).first()
+            if not c:
+                raise HTTPException(404, "角色不存在")
+            if "model" in data:
+                m = str(data.get("model") or "").strip()
+                if m:
+                    c.model = m[:40]
+            if "base_url" in data:
+                c.api_base_url = str(data.get("base_url") or "").strip()[:300]
+            if data.get("clear_key"):
+                c.api_key = ""
+            elif str(data.get("api_key") or "").strip():
+                c.api_key = str(data.get("api_key")).strip()[:400]
+            s.commit()
+            out = {"name": name, "model": c.model,
+                   "api_base_url": c.api_base_url or "",
+                   "api_key_set": bool((c.api_key or "").strip())}
+        finally:
+            s.close()
+        try:
+            eng().agent.factory.reset_cache()
+        except Exception:
+            pass
+        return {"ok": True, **out}
 
     # ---------- 日志查询 ----------
     @app.get("/api/messages")
@@ -406,14 +451,14 @@ def register_routes(app: FastAPI) -> None:
         s = SessionLocal()
         try:
             return {"kind": kind, "items": loader(s),
-                    "defaults": [dict(d) for d in defaults]}
+                    "defaults": fill_stock(kind, [dict(d) for d in defaults])}
         finally:
             s.close()
 
     @app.get("/api/catalog/{kind}/defaults")
     async def get_catalog_defaults(kind: str):
         _, _, defaults = _catalog_map(kind)
-        return {"kind": kind, "items": [dict(d) for d in defaults]}
+        return {"kind": kind, "items": fill_stock(kind, [dict(d) for d in defaults])}
 
     @app.post("/api/catalog/{kind}")
     async def update_catalog(kind: str, request: Request):

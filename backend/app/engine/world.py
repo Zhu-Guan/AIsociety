@@ -132,13 +132,13 @@ class WorldEngine:
         market = []
         for m in load_menu(self.session):
             lm = last_food.get(m["name"], {})
-            market.append(dict(m, daily_stock=DAILY_STOCK,
+            market.append(dict(m, daily_stock=int(m.get("stock") or DAILY_STOCK),
                                last_demand=lm.get("demand", 0),
                                last_top_bid=lm.get("top_bid", 0)))
         hospital = []
         for m in load_medicine(self.session):
             lm = last_med.get(m["name"], {})
-            hospital.append(dict(m, daily_stock=MED_DAILY_STOCK,
+            hospital.append(dict(m, daily_stock=int(m.get("stock") or MED_DAILY_STOCK),
                                  last_demand=lm.get("demand", 0),
                                  last_top_bid=lm.get("top_bid", 0)))
 
@@ -150,7 +150,7 @@ class WorldEngine:
         weapons = []
         for m in load_weapons(self.session):
             lw = last_weapon.get(m["name"], {})
-            weapons.append(dict(m, daily_stock=WEAPON_DAILY_STOCK,
+            weapons.append(dict(m, daily_stock=int(m.get("stock") or WEAPON_DAILY_STOCK),
                                 last_demand=lw.get("demand", 0),
                                 last_top_bid=lw.get("top_bid", 0)))
 
@@ -394,8 +394,13 @@ class WorldEngine:
                 c.status = "dead"
                 c.hp = 0
                 c.job = {}
+                # 未在决斗/攻击中被击杀（那些已即时记录死因并掠夺），此处多为饿死/力竭：
+                # 无人掠夺，背包物品原样保留。
+                if not c.death_cause:
+                    c.death_cause = ("饿死（饥饿导致生命归零，物品无人取走而保留）"
+                                     if c.food <= 0 else "力竭而亡（物品无人取走而保留）")
                 self.session.add(Event(round=r, type="淘汰", title=f"{c.name} 被淘汰",
-                                       detail="生命值归零", involved=[c.name]))
+                                       detail=c.death_cause, involved=[c.name]))
                 for al in self.session.query(Alliance).filter(
                         ((Alliance.a_name == c.name) | (Alliance.b_name == c.name)),
                         Alliance.status == "active").all():
@@ -419,6 +424,7 @@ class WorldEngine:
              "action_points_max": c.action_points_max,
              "pos_x": c.pos_x, "pos_y": c.pos_y,
              "current_action": c.current_action,
+             "death_cause": c.death_cause or "",
              "backpack": c.backpack or [], "job": c.job or {}}
         if full:
             d.update({"model": c.model, "personality": c.personality, "goals": c.goals,

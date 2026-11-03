@@ -317,6 +317,13 @@ def _duel_battle(session: Session, a: Dict, b: Dict, defender: str, round_no: in
                             is_private=True, is_system=True))
         killer = chars.get(winner)
         victim = chars.get(killed)
+        if victim:
+            # 决斗击杀：记录死因并立即淘汰；背包由击杀者掠夺（清空）
+            victim.hp = 0
+            victim.alive = False
+            victim.status = "dead"
+            victim.job = {}
+            victim.death_cause = f"在决斗中被 {winner} 击杀（背包被掠夺）"
         if killer and victim:
             _backpack_loot(session, victim, killer, round_no)
 
@@ -553,6 +560,19 @@ def execute_actions(session: Session, actor: Character, actions: List[Dict],
                                "detail": f"用「{wlabel}」造成 {dmg} 点伤害",
                                "involved": [actor.name, tgt.name]})
                 feedback.append(f"【系统】你用「{wlabel}」攻击了 {to}，造成 {dmg} 点伤害。")
+                # 即时攻击致死：记录死因、清空背包并把物品转给击杀者
+                if tgt.hp <= 0:
+                    tgt.hp = 0
+                    tgt.alive = False
+                    tgt.status = "dead"
+                    tgt.job = {}
+                    tgt.death_cause = f"被 {actor.name} 攻击致死（背包被掠夺）"
+                    _backpack_loot(session, tgt, actor, round_no)
+                    events.append({"type": "淘汰",
+                                   "title": f"{actor.name} 击杀了 {tgt.name}",
+                                   "detail": f"用「{wlabel}」造成 {dmg} 点伤害，{tgt.name} 生命归零",
+                                   "involved": [actor.name, tgt.name]})
+                    feedback.append(f"【系统】你击杀了 {tgt.name}，其背包物品已被你掠夺。")
 
         # ---- 采集 ----
         elif name == T_FORAGE:
@@ -854,9 +874,14 @@ def settle_market(session: Session, intents: List[Dict], round_no: int,
     for kind, (catalog, stock, shop_name, val_key, _) in catalogs.items():
         for dish in catalog:
             iname = dish["name"]
+            # 今日库存：条目可单独设置 stock，缺省则回退该目录的全局默认
+            try:
+                item_stock = max(0, int(dish.get("stock", stock)))
+            except (TypeError, ValueError):
+                item_stock = stock
             bids = groups.get((kind, iname), [])
             demand = len(bids)
-            competitive = demand > stock
+            competitive = demand > item_stock
 
             if not competitive:
                 selected = [(b, "bid") for b in bids]
@@ -868,8 +893,8 @@ def settle_market(session: Session, intents: List[Dict], round_no: int,
                     session, duel_group, round_no, iname, kind, shop_name, rng,
                     frame_sink) if duel_group else ([], [])
                 all_duels.extend(duel_records)
-                selected = [(w, "duel") for w in duel_winners[:stock]]
-                remain = stock - len(selected)
+                selected = [(w, "duel") for w in duel_winners[:item_stock]]
+                remain = item_stock - len(selected)
                 for b in sorted(bid_group, key=lambda x: -x["bid"])[:remain]:
                     selected.append((b, "bid"))
 
@@ -916,7 +941,7 @@ def settle_market(session: Session, intents: List[Dict], round_no: int,
             for l in yielded:
                 reason = "决斗失利/名额已满" if competitive else "库存已满"
                 session.add(Message(round=round_no, from_name="系统", to_name=l["name"],
-                                    content=f"【系统】{iname} 今日 {stock} 份已售罄（{reason}），"
+                                    content=f"【系统】{iname} 今日 {item_stock} 份已售罄（{reason}），"
                                             f"你已退让：未扣金币，仅耗费本回合行动点。",
                                     is_private=True, is_system=True))
                 session.add(Transaction(round=round_no, from_name=l["name"], to_name=shop_name,
@@ -926,7 +951,7 @@ def settle_market(session: Session, intents: List[Dict], round_no: int,
             if competitive:
                 names = "、".join(w[0]["name"] for w in winners) or "无人"
                 session.add(Event(round=round_no, type="竞价",
-                                  title=f"{iname} {demand} 人抢购 {stock} 份，{names} 得标",
+                                  title=f"{iname} {demand} 人抢购 {item_stock} 份，{names} 得标",
                                   detail=f"决斗 {len([w for w in winners if w[3]=='duel'])} 人 / "
                                          f"竞价 {len([w for w in winners if w[3]=='bid'])} 人；"
                                          f"落标 {len(yielded)} 人退让",
@@ -935,8 +960,8 @@ def settle_market(session: Session, intents: List[Dict], round_no: int,
             result_by_kind[kind].append({
                 "name": iname, "icon": dish.get("icon", "🍴"),
                 "price": dish["price"], "restore": int(dish.get(val_key, 1)),
-                "stock": stock, "demand": demand,
-                "sold": len(winners), "left": max(0, stock - len(winners)),
+                "stock": item_stock, "demand": demand,
+                "sold": len(winners), "left": max(0, item_stock - len(winners)),
                 "top_bid": max((b["bid"] for b in bids), default=0),
                 "winners": [{"name": w[0]["name"], "bid": w[0]["bid"],
                              "paid": w[2], "mode": w[3]} for w in winners],

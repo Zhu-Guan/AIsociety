@@ -252,14 +252,20 @@ class LLMFactory:
         if is_force_mock():
             return MockLLM()
         camp_info = CAMPS.get(character.camp, {})
-        key_env = camp_info.get("key_env", "")
-        key = os.environ.get(key_env or "", "")
+        # 优先使用角色自带配置（前端角色详情里可填写），缺省回退到阵营默认 / 环境变量
+        custom = bool((character.api_key or "").strip()
+                      or (character.api_base_url or "").strip())
+        base_url = ((character.api_base_url or "").strip()
+                    or camp_info.get("base_url", "https://api.openai.com/v1"))
+        key = ((character.api_key or "").strip()
+               or os.environ.get(camp_info.get("key_env", "") or "", ""))
+        model = ((character.model or "").strip()
+                 or camp_info.get("model", ""))
         if not key:
             return MockLLM()
-        if character.camp not in self._cache:
-            self._cache[character.camp] = OpenAICompatClient(
-                model=character.model,
-                base_url=camp_info.get("base_url", "https://api.openai.com/v1"),
-                api_key=key,
+        cache_key = ("char:" + character.name) if custom else ("camp:" + character.camp)
+        if cache_key not in self._cache:
+            self._cache[cache_key] = OpenAICompatClient(
+                model=model, base_url=base_url, api_key=key,
             )
-        return self._cache[character.camp]
+        return self._cache[cache_key]
