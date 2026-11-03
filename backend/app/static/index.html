@@ -614,6 +614,14 @@ function charactersHTML(){
     <div class="body" id="leftBody"><div class="grid-cards">${cards || '<div class="empty">暂无数据</div>'}</div></div>`;
 }
 
+// 系统私聊里的「你」指代收件人 m.to；展示时还原成真实角色名，避免"你"指向不明
+function sysText(m){
+  let txt = String(m.content || "").replace(/^【系统】/, "");
+  const to = (m.to && m.to !== "ALL" && m.to !== "all" && m.to !== "全体") ? m.to : "";
+  if (m.system && to) txt = txt.replace(/你/g, to);
+  return txt;
+}
+
 function messagesHTML(){
   const list = state.messages.filter(m => {
     if (state.filter === "public") return !m.private && !m.system;
@@ -624,7 +632,7 @@ function messagesHTML(){
   const body = list.map(m => {
     const cls = m.system ? " sys" : (m.private ? " priv" : "");
     const to = m.to === "ALL" ? "全体" : esc(m.to);
-    return `<div class="msg${cls}"><div class="meta">R${m.round} <b>${esc(m.from)}</b> → ${to}${m.system?" · 系统":""}</div><div>${esc(m.content)}</div></div>`;
+    return `<div class="msg${cls}"><div class="meta">第${m.round}回合 <b>${esc(m.from)}</b> → ${to}${m.system?" · 系统":""}</div><div>${esc(sysText(m))}</div></div>`;
   }).join("");
   const filters = [["all","全部"],["public","公开"],["private","私聊"],["system","系统"]].map(([k,v]) =>
     `<button class="${state.filter===k?"on":""}" onclick="window.__setFilter('${k}')">${v}</button>`).join("");
@@ -673,7 +681,7 @@ function networkSVG(){
 function eventsHTML(){
   return (state.events||[]).map(e => {
     const col = EV_COLORS[e.type] || "#888";
-    return `<div class="ev"><span class="t">R${e.round} </span>
+    return `<div class="ev"><span class="t">第${e.round}回合 </span>
       <span class="tag" style="background:${col}33;color:${col}">${esc(e.type)}</span> ${esc(e.title)}</div>`;
   }).join("") || '<div class="empty">暂无事件</div>';
 }
@@ -739,7 +747,7 @@ function townHTML(){
   const rd = state.summary ? state.summary.round : "";
   const reportHTML = report.length
     ? '<h2 style="padding:10px 0 6px;border:0">📋 本回合工作结算</h2><div class="job-report">' +
-      report.map(r => `<div>R${rd} ${esc(r.name)} · ${esc(r.job)} 第${r.day}/${r.duration}天：日薪 +${r.wage} 金币、🍖-${r.food_cost}${r.finished ? ` · 🎁 完工奖 +${r.bonus} 金币` : ""}</div>`).join("") +
+      report.map(r => `<div>第${rd}回合 ${esc(r.name)} · ${esc(r.job)} 第${r.day}/${r.duration}天：日薪 +${r.wage} 金币、🍖-${r.food_cost}${r.finished ? ` · 🎁 完工奖 +${r.bonus} 金币` : ""}</div>`).join("") +
       '</div>'
     : "";
   return `<div style="display:flex;align-items:center;gap:8px">
@@ -785,7 +793,7 @@ function restaurantHTML(){
     .filter(m => m.system && /竞价成功|退让|购买意向/.test(m.content))
     .slice(-10).reverse();
   const feed = buys.length
-    ? buys.map(m => `<div class="news">R${m.round} ${esc(m.content.replace('【系统】',''))}</div>`).join("")
+    ? buys.map(m => `<div class="news">第${m.round}回合 ${esc(sysText(m))}</div>`).join("")
     : '<div class="note">暂无交易记录</div>';
   return `<div style="display:flex;align-items:center;gap:8px">
       <h2 style="padding:10px 0 6px;border:0;flex:1">🍽 餐厅菜单（实时）</h2>
@@ -829,7 +837,7 @@ function hospitalHTML(){
     .filter(m => m.system && /购得|退让|决斗|撤退/.test(m.content))
     .slice(-8).reverse();
   const feed = buys.length
-    ? buys.map(m => `<div class="news">R${m.round} ${esc(m.content.replace('【系统】',''))}</div>`).join("")
+    ? buys.map(m => `<div class="news">第${m.round}回合 ${esc(sysText(m))}</div>`).join("")
     : '<div class="note">暂无相关记录</div>';
   return `<div style="display:flex;align-items:center;gap:8px">
       <h2 style="padding:10px 0 6px;border:0;flex:1">🏥 医院 · 药品（实时）</h2>
@@ -877,7 +885,7 @@ function weaponShopHTML(){
     .filter(m => m.system && /购得|退让|决斗/.test(m.content))
     .slice(-8).reverse();
   const feed = buys.length
-    ? buys.map(m => `<div class="news">R${m.round} ${esc(m.content.replace('【系统】',''))}</div>`).join("")
+    ? buys.map(m => `<div class="news">第${m.round}回合 ${esc(sysText(m))}</div>`).join("")
     : '<div class="note">暂无相关记录</div>';
   return `<div style="display:flex;align-items:center;gap:8px">
       <h2 style="padding:10px 0 6px;border:0;flex:1">🗡 武器库（实时）</h2>
@@ -908,7 +916,7 @@ function duelHTML(){
     </div>`;
   }).join("");
   const histHTML = hist.map(e => `<div class="duel">
-      <div><span class="dw">R${e.round}</span> ${esc(e.title)}</div>
+      <div><span class="dw">第${e.round}回合</span> ${esc(e.title)}</div>
       <div style="color:var(--muted)">${esc(e.detail)}</div>
     </div>`).join("");
   return `<h2 style="padding:10px 0 6px;border:0">🗡 决斗记录（本回合 ${cur.length} · 最近 ${hist.length}）</h2>` +
@@ -939,7 +947,7 @@ function histRow(m){
   const cls = m.system ? " sys" : (m.private ? " priv" : (out ? " out" : ""));
   const to = m.to === "all" ? "全体" : esc(m.to);
   const dir = out ? "📤" : "📥";
-  return `<div class="hmsg${cls}"><div class="meta">R${m.round} ${dir} <b>${esc(m.from)}</b> → ${to}${m.system?" · 系统":""}</div><div>${esc(m.content)}</div></div>`;
+  return `<div class="hmsg${cls}"><div class="meta">第${m.round}回合 ${dir} <b>${esc(m.from)}</b> → ${to}${m.system?" · 系统":""}</div><div>${esc(sysText(m))}</div></div>`;
 }
 
 function renderDrawer(){
@@ -966,7 +974,7 @@ function drawerDetailHTML(){
   const trust = Object.entries(d.trust || {}).map(([k,v]) =>
     `<span>${esc(k)}: ${v>0?"+":""}${v}</span>`).join("");
   const allies = (d.alliances||[]).map(a => `${esc(a.with)}(${esc(a.status)})`).join("、") || "无";
-  const notes = (d.notes||[]).slice().reverse().map(n => `<div class="note">R${n.round} ${esc(n.text)}</div>`).join("") || '<div class="note">暂无</div>';
+  const notes = (d.notes||[]).slice().reverse().map(n => `<div class="note">第${n.round}回合 ${esc(n.text)}</div>`).join("") || '<div class="note">暂无</div>';
   // 背包：格子模型
   const slots = d.backpack || [];
   const bpItems = slots.reduce((n,it)=>n+(Number(it.count)||0),0);
