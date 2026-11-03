@@ -33,11 +33,16 @@
   .card{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px;cursor:pointer;}
   .card.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
   .card.dead{opacity:.45;}
-  .card .nm{display:flex;align-items:center;gap:6px;font-weight:600;}
+  .card .nm{display:flex;align-items:center;gap:5px;font-weight:600;flex-wrap:nowrap;padding-right:14px;}
+  .card .nm .badge{flex:none;font-size:10px;padding:0 4px;line-height:16px;}
+  .card .nm .nm-txt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .badge{font-size:10px;padding:1px 6px;border-radius:4px;color:#fff;}
   .bar{height:5px;background:#2a313c;border-radius:3px;margin-top:5px;overflow:hidden;}
   .bar > i{display:block;height:100%;}
   .mini{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:4px;}
+  .card .mini.bp{min-width:0;}
+  .card .mini.bp > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .card .mini.bp > span:last-child{flex:1;text-align:right;margin-left:6px;}
   .msg{margin-bottom:6px;padding:6px 8px;background:var(--panel2);border-radius:6px;border-left:3px solid var(--line);}
   .msg.sys{border-left-color:var(--warn);}
   .msg.priv{border-left-color:var(--accent);}
@@ -58,9 +63,12 @@
   .news{background:var(--panel2);border-radius:6px;padding:5px 8px;margin:4px 0;font-size:12px;border-left:3px solid var(--good);}
   .trust span{background:var(--panel2);border-radius:4px;padding:2px 6px;font-size:11px;}
   .lb-row{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:12px;}
-  .lb-row .lb-name{width:78px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .lb-row .lb-bar{flex:1;}
-  .lb-row .lb-val{width:34px;text-align:right;flex:none;color:var(--muted);}
+  .lb-row .lb-name{flex:0 1 176px;min-width:0;max-width:46%;display:flex;align-items:center;gap:5px;}
+  .lb-row .lb-name .badge{flex:none;font-size:9px;padding:0 4px;line-height:14px;}
+  .lb-row .lb-name .lb-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    color:var(--text);font-weight:600;letter-spacing:.2px;}
+  .lb-row .lb-bar{flex:1;min-width:48px;margin-top:0;}
+  .lb-row .lb-val{min-width:40px;text-align:right;flex:none;color:var(--muted);font-variant-numeric:tabular-nums;}
   .net{width:100%;height:240px;display:block;background:radial-gradient(circle at 50% 50%, #141a22, #0e1116);border-radius:8px;}
   .ops{position:fixed;right:14px;bottom:14px;background:var(--panel);border:1px solid var(--line);
     border-radius:8px;padding:8px 10px;max-width:280px;opacity:.92;font-size:11px;}
@@ -641,13 +649,13 @@ function charactersHTML(){
     const job = c.job || {};
     const act = job.remaining > 0
       ? `💼 ${esc(job.name)} ${job.done}/${job.duration}天`
-      : esc(Array.from(c.current_action||"😶 静观").slice(0,8).join(""));
+      : esc(Array.from(c.current_action||"😶 静观").slice(0,12).join(""));
     return `<div class="card${state.selected===c.name?" sel":""}${c.status==="dead"?" dead":""}" onclick="showDetail('${esc(c.name)}')">
       <span class="del-x" title="${canEdit?'删除该角色':'请先暂停模拟'}" ${canEdit?'':'disabled style="opacity:.35;cursor:not-allowed"'}
         onclick="event.stopPropagation();${canEdit?`delChar('${esc(c.name)}')`:''}">✕</span>
-      <div class="nm"><span class="badge" style="background:${color}">${esc(c.camp)}</span><span>${esc(c.name)}</span></div>
+      <div class="nm" title="${esc(c.camp)} 阵营"><span class="badge" style="background:${color}">${CAMP_EMOJI[c.camp]||esc(c.camp)}</span><span class="nm-txt">${esc(c.name)}</span></div>
       <div class="mini"><span>金币 ${c.gold}</span><span>食物 ${c.food}/${MAX_FOOD}</span><span>生命 ${c.hp}</span><span>AP ${c.action_points}/${c.action_points_max}</span></div>
-      <div class="mini"><span>🎒 ${slots}/${state.backpackSlots}格 · ${items}件</span><span>${act}</span></div>
+      <div class="mini bp" title="背包 ${slots}/${state.backpackSlots} 格 · 共 ${items} 件 ｜ 当前：${esc(c.current_action||'-')}"><span>🎒 ${slots}/${state.backpackSlots}格 · ${items}件</span><span>${act}</span></div>
       ${(!c.alive && c.status === "dead") ? `<div class="mini" style="color:var(--bad)" title="${esc(c.death_cause||"已淘汰")}">🕯 ${esc((c.death_cause||"已淘汰").slice(0,20))}${(c.death_cause||"").length>20?"…":""}</div>` : ""}
       <div class="bar"><i style="width:${Math.min(100,c.gold/120*100)}%;background:#d29922"></i></div>
       <div class="bar"><i style="width:${Math.min(100,c.food/MAX_FOOD*100)}%;background:#3fb950"></i></div>
@@ -691,8 +699,8 @@ function leaderboardHTML(){
   const maxGold = Math.max(1, ...lb.map(c => c.gold || 0));
   const rows = lb.map(c => {
     const color = CAMP_COLORS[c.camp] || "#888";
-    return `<div class="lb-row">
-      <span class="lb-name"><span class="badge" style="background:${color};font-size:9px;padding:0 4px">${esc(c.camp)}</span> ${esc(c.name)}</span>
+    return `<div class="lb-row" title="${esc(c.name)} · ${esc(c.camp)} · ${c.gold} 金币">
+      <span class="lb-name"><span class="badge" style="background:${color}">${esc(c.camp)}</span><span class="lb-txt">${esc(c.name)}</span></span>
       <div class="lb-bar bar"><i style="width:${Math.min(100,(c.gold||0)/maxGold*100)}%;background:${color}"></i></div>
       <span class="lb-val">${c.gold}</span>
     </div>`;
