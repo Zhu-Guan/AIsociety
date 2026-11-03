@@ -145,7 +145,7 @@ class MockLLM:
 
         # 中性动作池：只是随机权重，不含任何基于状态的策略判断
         # （购买类多放几份，让"限量争抢 / 决斗"在离线演示里也能自然涌现）
-        kinds = ["send_message", "announce", "transfer_gold", "propose_alliance",
+        kinds = ["speak", "speak", "speak", "transfer_gold", "propose_alliance",
                  "attack", "forage", "start_job", "buy_food", "buy_food",
                  "buy_medicine", "buy_medicine", "buy_weapon", "buy_weapon",
                  "duel", "duel", "remember"]
@@ -157,6 +157,17 @@ class MockLLM:
             kinds.append("respond_alliance")
 
         def make_action(kind):
+            if kind == "speak":
+                # 三种可见范围都覆盖：约一半公开、三成悄悄话、两成独白（仅离线演示的随机分布）
+                r = rng.random()
+                if r < 0.5 or not others:
+                    to = "all"
+                elif r < 0.8:
+                    to = rng.choice(others)
+                else:
+                    to = "self"
+                return {"name": "speak",
+                        "args": {"to": to, "content": rng.choice(_LINES)}}
             if kind == "send_message" and others:
                 return {"name": "send_message",
                         "args": {"to": rng.choice(others), "content": rng.choice(_LINES)}}
@@ -246,8 +257,15 @@ class OpenAICompatClient:
             f"目标：{', '.join(character.goals)}。\n"
             f"规则：你只能观察到提供给你的信息；你「说」的话不会改变世界，只有调用工具才会；"
             f"转账必须经系统校验；你可以欺骗别人，别人也能欺骗你。\n"
+            f"说话与信息隔离（重要）：你回复正文里写的文字**只有你自己能看到**，相当于心里话；"
+            f"要真正说给别人听必须调用 speak，并用 to 指定听众——"
+            f"'all' 全体公开（所有人都能看到）、某个角色名 悄悄话（只有你和对方能看到，第三方看不到）、"
+            f"'self' 自言自语（只有你自己可见）。"
+            f"你的策略、底牌、对他人的真实评价，用悄悄话或独白才不会暴露给所有人。"
+            f"你只能看到发给你的消息、全体广播、以及你自己发出的消息；别人之间的悄悄话你看不到。\n"
             f"行动点(AP)：每回合回满 {AP_PER_TURN} 点，调用工具才消耗——"
-            f"send_message/announce/remember/respond_alliance/eat/use_medicine/duel 各 1 点，"
+            f"speak 说话 0 点（不消耗），"
+            f"remember/respond_alliance/eat/use_medicine/duel 各 1 点，"
             f"transfer_gold/propose_alliance/forage/start_job/buy_food/buy_medicine/buy_weapon 各 2 点，attack 4 点；"
             f"抢购时选择 mode=duel 再额外消耗 1 点，AP 不足则自动改为竞价；"
             f"自然语言发言不消耗 AP。\n"
@@ -280,7 +298,7 @@ class OpenAICompatClient:
             f"攻击：attack 消耗 4 行动点，立即造成生命伤害（不进入回合制）。徒手固定 1 点伤害；"
             f"背包有武器时自动取伤害最高的武器结算（武器伤害见 weapons 菜单）。\n"
             f"以上只是客观规则。本回合说什么、调用哪些工具、如何权衡，全部由你自己决定；"
-            f"系统不提供任何预设决策路线或建议。请用自然语言发言，并自主调用工具来行动。\n"
+            f"系统不提供任何预设决策路线或建议。想说的话请用 speak 表达，并自主调用工具来行动。\n"
             f"当前可观察的世界状态、职位表(jobs)、餐厅菜单(market)、医院菜单(hospital)"
             f"与完整规则(rules)见 user 消息中的 JSON。"
         )

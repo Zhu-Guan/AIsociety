@@ -28,13 +28,32 @@ from ..config import (
 from ..db import Alliance, Character, Event, Message, Transaction, load_jobs, load_menu, load_medicine, load_weapons
 from ..agents.tools import (
     T_ANNOUNCE, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL, T_EAT, T_FORAGE,
-    T_PROPOSE, T_REMEMBER, T_RESPOND, T_SEND, T_START_JOB, T_TRANSFER,
+    T_PROPOSE, T_REMEMBER, T_RESPOND, T_SEND, T_SPEAK, T_START_JOB, T_TRANSFER,
     T_USE_MEDICINE, ACTION_AP_COST,
 )
 
 
 def _find(session: Session, name: str) -> Character | None:
     return session.query(Character).filter_by(name=name).first()
+
+
+# speak 的听众归一：模型可能写 'all' / '全体' / 角色名 / 'self' / 自己的名字，这里统一解析
+_ALL_ALIASES = {"all", "全体", "所有人", "大家", "公开", "全世界", "world", "everyone"}
+_SELF_ALIASES = {"self", "me", "自己", "我", "独白", "自言自语", "内心"}
+
+
+def _resolve_speak_target(session: Session, actor: Character, to) -> tuple:
+    """返回 (kind, to_name)，kind ∈ public / whisper / self / invalid。"""
+    raw = str(to or "").strip()
+    low = raw.lower()
+    if not raw or low in _ALL_ALIASES:
+        return ("public", "all")
+    if low in _SELF_ALIASES or raw == actor.name:
+        return ("self", actor.name)
+    tgt = _find(session, raw)
+    if tgt:
+        return ("whisper", tgt.name)
+    return ("invalid", raw)
 
 
 def _adjust_trust(char: Character, other: str, delta: int) -> None:
@@ -411,7 +430,7 @@ def execute_actions(session: Session, actor: Character, actions: List[Dict],
     forage_n = 0
     buy_intents: List[Dict] = []
     duel_challenges: List[Dict] = []
-    KNOWN = (T_SEND, T_ANNOUNCE, T_TRANSFER, T_PROPOSE, T_RESPOND,
+    KNOWN = (T_SPEAK, T_SEND, T_ANNOUNCE, T_TRANSFER, T_PROPOSE, T_RESPOND,
              T_ATTACK, T_FORAGE, T_START_JOB, T_BUY_FOOD, T_BUY_MEDICINE,
              T_EAT, T_USE_MEDICINE, T_DUEL, T_REMEMBER)
 
@@ -430,7 +449,27 @@ def execute_actions(session: Session, actor: Character, actions: List[Dict],
         actor.action_points -= cost
 
         # ---- 自然语言消息（不改变状态，仅记录）----
-        if name == T_SEND:
+        if name == T_SPEAK:
+            content = str(args.get("content", "") or "").strip()
+            if not content:
+                feedback.append("【系统】speak 内容为空，已忽略。")
+                continue
+            kind, to_name = _resolve_speak_target(session, actor, args.get("to"))
+            if kind == "invalid":
+                feedback.append(
+                    f"【系统】发言失败：找不到角色 {to_name}。"
+                    "to 只能是 'all'（全体）、'self'（自言自语）或某个在场角色的名字（悄悄话）。")
+                continue
+            session.add(Message(round=round_no, from_name=actor.name, to_name=to_name,
+                                content=content, is_private=(kind != "public")))
+            if kind == "whisper":
+                feedback.append(f"【系统】你已对 {to_name} 说了一句悄悄话（只有你与 {to_name} 能看到）。")
+            elif kind == "self":
+                feedback.append("【系统】你已自言自语一句（只有你自己能看到）。")
+            else:
+                feedback.append("【系统】你已向全体公开发言。")
+
+        elif name == T_SEND:
             to = args.get("to", "")
             content = str(args.get("content", ""))
             tgt = _find(session, to)

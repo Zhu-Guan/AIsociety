@@ -46,8 +46,12 @@
   .msg{margin-bottom:6px;padding:6px 8px;background:var(--panel2);border-radius:6px;border-left:3px solid var(--line);}
   .msg.sys{border-left-color:var(--warn);}
   .msg.priv{border-left-color:var(--accent);}
+  .msg.self{border-left-color:#7d6cf0;background:transparent;border-left-style:dashed;}
+  .msg.self > div:last-child{color:var(--muted);font-style:italic;}
   .msg .meta{font-size:11px;color:var(--muted);margin-bottom:2px;}
   .msg .meta b{color:var(--text);}
+  .msg .meta .vis{color:#7d6cf0;}
+  .msg.priv .meta .vis{color:var(--accent);}
   .filters{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);flex:none;}
   .filters button{padding:3px 10px;font-size:12px;}
   .filters button.on{border-color:var(--accent);color:var(--accent);}
@@ -130,7 +134,7 @@
     border-radius:7px;padding:3px 10px;background:var(--panel2);}
   .drawer-head .x:hover{border-color:var(--bad);color:var(--bad);}
   .drawer-body{overflow:auto;padding:12px 14px;}
-  .dstats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:10px 0;}
+  .dstats{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin:10px 0;}
   .dstat{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px;text-align:center;}
   .dstat .v{font-size:16px;font-weight:700;}
   .dstat .l{font-size:10px;color:var(--muted);margin-top:2px;}
@@ -142,6 +146,8 @@
   .hmsg{margin-bottom:8px;padding:7px 9px;background:var(--panel2);border-radius:8px;border-left:3px solid var(--line);}
   .hmsg.sys{border-left-color:var(--warn);}
   .hmsg.priv{border-left-color:var(--accent);}
+  .hmsg.self{border-left-color:#7d6cf0;border-left-style:dashed;background:transparent;}
+  .hmsg.self > div:last-child{color:var(--muted);font-style:italic;}
   .hmsg.out{border-left-color:#58a6ff;}
   .hmsg .meta{font-size:11px;color:var(--muted);margin-bottom:2px;}
   .hmsg .meta b{color:var(--text);}
@@ -746,19 +752,32 @@ function sysText(m){
   return txt;
 }
 
+// 消息可见范围：pub 全体公开 / priv 悄悄话（仅双方）/ self 独白（仅本人）/ sys 系统通知
+function msgKind(m){
+  if (m.system) return "sys";
+  const to = String(m.to || "");
+  if (to.toLowerCase() === "all" || to === "全体") return "pub";
+  if (m.from && m.from === to) return "self";
+  return "priv";
+}
+const VIS_LABEL = {pub:"", priv:" · 🔒 悄悄话（仅双方可见）", self:" · 🫧 独白（仅本人可见）", sys:" · 系统"};
+
 function messagesHTML(){
   const list = state.messages.filter(m => {
-    if (state.filter === "public") return !m.private && !m.system;
-    if (state.filter === "private") return m.private && !m.system;
-    if (state.filter === "system") return m.system;
+    const k = msgKind(m);
+    if (state.filter === "public") return k === "pub";
+    if (state.filter === "private") return k === "priv";
+    if (state.filter === "self") return k === "self";
+    if (state.filter === "system") return k === "sys";
     return true;
   });
   const body = list.map(m => {
-    const cls = m.system ? " sys" : (m.private ? " priv" : "");
-    const to = m.to === "ALL" ? "全体" : esc(m.to);
-    return `<div class="msg${cls}"><div class="meta">第${m.round}回合 <b>${esc(m.from)}</b> → ${to}${m.system?" · 系统":""}</div><div>${esc(sysText(m))}</div></div>`;
+    const k = msgKind(m);
+    const cls = k === "sys" ? " sys" : k === "self" ? " self" : k === "priv" ? " priv" : "";
+    const to = k === "pub" ? "全体" : k === "self" ? "自己" : esc(m.to);
+    return `<div class="msg${cls}"><div class="meta">第${m.round}回合 <b>${esc(m.from)}</b> → ${to}<span class="vis">${VIS_LABEL[k] || ""}</span></div><div>${esc(sysText(m))}</div></div>`;
   }).join("");
-  const filters = [["all","全部"],["public","公开"],["private","私聊"],["system","系统"]].map(([k,v]) =>
+  const filters = [["all","全部"],["public","公开"],["private","悄悄话"],["self","独白"],["system","系统"]].map(([k,v]) =>
     `<button class="${state.filter===k?"on":""}" onclick="window.__setFilter('${k}')">${v}</button>`).join("");
   return `<h2>实时对话流</h2><div class="filters">${filters}</div><div class="body" id="msgBody">${body || '<div class="empty">暂无消息</div>'}</div>`;
 }
@@ -1071,10 +1090,11 @@ function apHTML(){
 function histRow(m){
   const me = state.selected;
   const out = m.from === me;
-  const cls = m.system ? " sys" : (m.private ? " priv" : (out ? " out" : ""));
-  const to = m.to === "all" ? "全体" : esc(m.to);
+  const k = msgKind(m);
+  const cls = k === "sys" ? " sys" : k === "self" ? " self" : k === "priv" ? " priv" : "";
+  const to = k === "pub" ? "全体" : k === "self" ? "自己" : esc(m.to);
   const dir = out ? "📤" : "📥";
-  return `<div class="hmsg${cls}"><div class="meta">第${m.round}回合 ${dir} <b>${esc(m.from)}</b> → ${to}${m.system?" · 系统":""}</div><div>${esc(sysText(m))}</div></div>`;
+  return `<div class="hmsg${cls}"><div class="meta">第${m.round}回合 ${dir} <b>${esc(m.from)}</b> → ${to}<span class="vis">${VIS_LABEL[k] || ""}</span></div><div>${esc(sysText(m))}</div></div>`;
 }
 
 function renderDrawer(){
@@ -1095,9 +1115,10 @@ function drawerDetailHTML(){
   const emoji = CAMP_EMOJI[d.camp] || "🙂";
   const h = state.history;
   const msgs = h ? h.messages : [];
-  const nPub = msgs.filter(m => !m.private && !m.system).length;
-  const nPriv = msgs.filter(m => m.private && !m.system).length;
-  const nSys = msgs.filter(m => m.system).length;
+  const nPub = msgs.filter(m => msgKind(m) === "pub").length;
+  const nPriv = msgs.filter(m => msgKind(m) === "priv").length;
+  const nSelf = msgs.filter(m => msgKind(m) === "self").length;
+  const nSys = msgs.filter(m => msgKind(m) === "sys").length;
   const trust = Object.entries(d.trust || {}).map(([k,v]) =>
     `<span>${esc(k)}: ${v>0?"+":""}${v}</span>`).join("");
   const allies = (d.alliances||[]).map(a => `${esc(a.with)}(${esc(a.status)})`).join("、") || "无";
@@ -1190,12 +1211,13 @@ function drawerDetailHTML(){
       <div class="dstats">
         <div class="dstat"><div class="v">${msgs.length || "…"}</div><div class="l">当前显示</div></div>
         <div class="dstat"><div class="v" style="color:var(--good)">${nPub}</div><div class="l">公开</div></div>
-        <div class="dstat"><div class="v" style="color:var(--accent)">${nPriv}</div><div class="l">私聊</div></div>
+        <div class="dstat"><div class="v" style="color:var(--accent)">${nPriv}</div><div class="l">悄悄话</div></div>
+        <div class="dstat"><div class="v" style="color:#7d6cf0">${nSelf}</div><div class="l">独白</div></div>
         <div class="dstat"><div class="v" style="color:var(--warn)">${nSys}</div><div class="l">系统</div></div>
       </div>
       <div class="dsub">筛选
         <span class="filters">
-          ${[["all","全部"],["sent","我发的"],["received","我收的"],["public","公开"],["private","私聊"],["system","系统"]]
+          ${[["all","全部"],["sent","我发的"],["received","我收的"],["public","公开"],["private","悄悄话"],["self","独白"],["system","系统"]]
             .map(([k,v]) => `<button class="${state.historyScope===k?"on":""}" onclick="setHistoryScope('${k}')">${v}</button>`).join("")}
         </span>
       </div>
@@ -1272,7 +1294,7 @@ function renderFrame(f){
     const acts = (f.actions||[]).length ? (f.actions||[]).join("、") : "（沉默 / 只思考）";
     const fb = (f.feedback||[]).map(x=>esc(x)).join("<br>");
     return `<div class="sf"><b>🧑 #${f.order??"?"} ${esc(f.actor)}</b> 决定：<span class="sf-act">${esc(acts)}</span>` +
-      (f.text ? `<div class="sf-t">“${esc(f.text)}”</div>` : "") +
+      (f.text ? `<div class="sf-t">🫧 内心独白：“${esc(f.text)}”</div>` : "") +
       (fb ? `<div class="sf-fb">${fb}</div>` : "") + `</div>`;
   }
   if(f.phase === "duel_round"){

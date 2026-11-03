@@ -151,8 +151,9 @@ def register_routes(app: FastAPI) -> None:
         from .agents.tools import ACTION_AP_COST
         from .config import AP_PER_TURN, DUEL_AP_COST, JOB_AP_PER_DAY
         rows = [
-            ("send_message",     "私聊",              "向指定角色发送私密自然语言消息"),
-            ("announce",         "公开喊话",          "向全世界广播公开消息"),
+            ("speak",           "说话",              "可指定听众：to='all' 全体公开 / 某个角色名 悄悄话（仅你与对方可见）/ 'self' 自言自语；正文默认只有自己可见"),
+            ("send_message",     "私聊（旧接口）",     "等价于 speak(to=某角色名)，保留兼容旧存档"),
+            ("announce",         "公开喊话（旧接口）", "等价于 speak(to='all')，保留兼容旧存档"),
             ("remember",         "写私人记忆",        "记录一条私人笔记"),
             ("respond_alliance", "回应结盟",          "接受/拒绝发给自己的结盟提议"),
             ("eat",              "进食",              "消耗背包食物，回复饱食度"),
@@ -177,8 +178,8 @@ def register_routes(app: FastAPI) -> None:
              "note": f"在 buy_food/buy_medicine 的 2 AP 之上再加，该次购买共 {2 + DUEL_AP_COST} AP；"
                      "AP 不足则自动改为竞价",
              "kind": "extra"},
-            {"tool": "speech", "name": "自然语言发言（dec.text）", "ap": 0,
-             "note": "说话≠行动，不改变任何世界状态", "kind": "free"},
+            {"tool": "speech", "name": "回复正文（dec.text）", "ap": 0,
+             "note": "相当于心里话/独白，只有自己可见；要公开或私聊需调用 speak", "kind": "free"},
         ]
         return {"per_turn": AP_PER_TURN, "duel_ap_cost": DUEL_AP_COST,
                 "job_ap_per_day": JOB_AP_PER_DAY, "costs": costs}
@@ -332,7 +333,12 @@ def register_routes(app: FastAPI) -> None:
             if round > 0:
                 q = q.filter(Message.round == round)
             if scope == "private":
-                q = q.filter(Message.is_private == True)  # noqa: E712
+                q = q.filter(Message.is_private == True,        # noqa: E712
+                             Message.is_system == False,         # noqa: E712
+                             Message.from_name != Message.to_name)
+            elif scope == "self":
+                q = q.filter(Message.from_name == Message.to_name,
+                             Message.is_system == False)         # noqa: E712
             elif scope == "public":
                 q = q.filter(Message.is_private == False)  # noqa: E712
             msgs = q.order_by(Message.id.desc()).limit(limit).all()
@@ -561,7 +567,12 @@ def register_routes(app: FastAPI) -> None:
             elif scope == "public":
                 q = q.filter(Message.is_private == False)  # noqa: E712
             elif scope == "private":
-                q = q.filter(Message.is_private == True)  # noqa: E712
+                q = q.filter(Message.is_private == True,       # noqa: E712
+                             Message.is_system == False,        # noqa: E712
+                             Message.from_name != Message.to_name)
+            elif scope == "self":
+                q = q.filter(Message.from_name == Message.to_name,
+                             Message.is_system == False)        # noqa: E712
             elif scope == "system":
                 q = q.filter(Message.is_system == True)  # noqa: E712
             total = q.count()

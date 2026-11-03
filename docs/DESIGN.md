@@ -88,8 +88,9 @@
 ### 4.2 行动类型（结构化动作，需验证后执行）
 | 动作 | 工具名 | 合法性校验 |
 |---|---|---|
-| 发消息 | `send_message(to, content, private)` | to 存在；private=true 仅收件人可见 |
-| 广播 | `announce(content)` | 公开，所有人可见 |
+| 说话 | `speak(to, content)` | to='all' 全体公开 / 角色名 悄悄话（仅双方可见）/ 'self' 自言自语（仅本人可见）；0 AP |
+| 发消息（旧） | `send_message(to, content)` | 等价 speak(to=角色名)，保留兼容 |
+| 广播（旧） | `announce(content)` | 等价 speak(to='all')，保留兼容 |
 | 转账 | `transfer_gold(to, amount)` | 发送方 gold ≥ amount 且 amount>0 |
 | 提议结盟 | `propose_alliance(to, terms)` | to 存在，未处于敌对 |
 | 回应结盟 | `respond_alliance(alliance_id, accept)` | 该提议确实指向自己 |
@@ -99,12 +100,12 @@
 
 ### 4.3 "说话 ≠ 行动"的关键流程
 ```
-LLM 回复 = 自然语言文本(只是说)  +  若干工具调用(才是做)
+LLM 回复 = 自然语言正文(仅自己可见的独白)  +  若干工具调用(才是做)
         ↓
 Python 逐个校验工具调用：
    · 合法 → 执行，写 transactions/events，把"结果"回写该角色记忆
    · 非法 → 拒绝，写一条系统消息进其收件箱（如"转账失败：金币不足"）
-文本消息本身永远不改变任何状态。
+正文文本永远不改变任何状态，也不外泄；想被别人听到必须调用 speak 指定听众。
 ```
 
 ### 4.4 淘汰机制

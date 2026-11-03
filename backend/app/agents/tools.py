@@ -7,8 +7,9 @@
 所有决策由 AI 自己权衡。
 """
 # 工具名称常量（AP 消耗表与工具定义均依赖它们，故置于最前）
-T_SEND = "send_message"
-T_ANNOUNCE = "announce"
+T_SPEAK = "speak"            # 统一发言入口：可指定听众（全体 / 单个角色 / 自己）
+T_SEND = "send_message"      # 旧接口：仅私聊（保留兼容，不再下发给模型）
+T_ANNOUNCE = "announce"      # 旧接口：仅广播（保留兼容，不再下发给模型）
 T_TRANSFER = "transfer_gold"
 T_PROPOSE = "propose_alliance"
 T_RESPOND = "respond_alliance"
@@ -27,8 +28,9 @@ T_REMEMBER = "remember"
 # 说话/记忆/进食/用药/发起决斗较轻，资源与关系操作较重，攻击最重。
 # 另有『主动选择决斗』的额外消耗：抢购时 mode=duel 在登记意向时再扣 DUEL_AP_COST(=1) 点。
 ACTION_AP_COST = {
-    T_SEND: 1,           # 私聊
-    T_ANNOUNCE: 1,       # 公开喊话
+    T_SPEAK: 0,          # 说话（可指定听众：全体 / 悄悄话 / 独白），不消耗行动点
+    T_SEND: 1,           # 旧接口：私聊
+    T_ANNOUNCE: 1,       # 旧接口：公开喊话
     T_REMEMBER: 1,       # 写记忆
     T_RESPOND: 1,        # 回应结盟
     T_EAT: 1,            # 进食（消耗背包食物）
@@ -45,6 +47,7 @@ ACTION_AP_COST = {
 }
 
 _TOOL_AP_NOTE = {
+    T_SPEAK: "（不消耗行动点）",
     T_SEND: "（消耗 1 行动点）",
     T_ANNOUNCE: "（消耗 1 行动点）",
     T_REMEMBER: "（消耗 1 行动点）",
@@ -87,27 +90,23 @@ TOOL_SPECS = [
     {
         "type": "function",
         "function": {
-            "name": "send_message",
-            "description": _with_ap("向指定角色发送一条私密自然语言消息（仅对方可见）。说话本身不改变任何状态。", "send_message"),
+            "name": "speak",
+            "description": _with_ap(
+                "说一句话。说话本身不改变任何世界状态，但听众由你决定：\n"
+                "· to='all'：公开对全体发言，所有人都能看到。\n"
+                "· to='某个角色名'：悄悄话，只有你和对方能看到，其他人（包括旁观的第三方）看不到。\n"
+                "· to='self'（或你自己的名字）：自言自语，只有你自己看得到。\n"
+                "重要：你回复正文里写的文字默认只有你自己能看到（相当于心里话），"
+                "想让别人听到必须调用本工具。策略、底牌、对他人的真实评价建议用悄悄话或独白，"
+                "以免被所有人捕获。", "speak"),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "to": {"type": "string", "description": "收件人名字，如 'DeepSeek-02'"},
+                    "to": {"type": "string",
+                           "description": "听众：'all' 全体公开 / 某个角色名（悄悄话）/ 'self' 只有自己"},
                     "content": {"type": "string", "description": "要说的自然语言内容"},
                 },
                 "required": ["to", "content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "announce",
-            "description": _with_ap("向全世界广播一条公开自然语言消息（所有人可见）。", "announce"),
-            "parameters": {
-                "type": "object",
-                "properties": {"content": {"type": "string"}},
-                "required": ["content"],
             },
         },
     },

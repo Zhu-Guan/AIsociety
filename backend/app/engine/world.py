@@ -33,7 +33,7 @@ from .actions import (execute_actions, process_jobs, settle_gather, settle_marke
 from ..agents.llm import any_live_available, count_live
 from ..agents.tools import (TOOL_SPECS, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL,
                             T_FORAGE, T_START_JOB, T_PROPOSE, T_TRANSFER, T_REMEMBER,
-                            T_ANNOUNCE, T_SEND, T_EAT, T_USE_MEDICINE)
+                            T_ANNOUNCE, T_SEND, T_SPEAK, T_EAT, T_USE_MEDICINE)
 
 
 def utcnow() -> datetime:
@@ -131,16 +131,30 @@ class WorldEngine:
     # ---------- 观察构造（信息隔离核心）----------
     def _build_observation(self, character: Character, round_no: int) -> dict:
         since = max(1, round_no - OBSERVATION_HISTORY_ROUNDS)
+        # 信息隔离：只看得到「发给我的」「全体广播」「我自己发出的」三类。
+        # 别人之间的悄悄话 query 根本取不到，AI 无从捕获，也就无法据此推断对方底牌。
         msgs = (
             self.session.query(Message)
-            .filter((Message.to_name == character.name) | (Message.to_name == "all"),
+            .filter((Message.to_name == character.name) | (Message.to_name == "all")
+                    | (Message.from_name == character.name),
                     Message.round >= since)
             .order_by(Message.round, Message.id)
             .all()
         )
-        inbox = [{"round": m.round, "from": m.from_name, "to": m.to_name,
-                  "content": m.content, "private": m.is_private, "system": m.is_system}
-                 for m in msgs]
+        inbox = []
+        for m in msgs:
+            if m.is_system:
+                kind = "system"
+            elif m.to_name == character.name and m.from_name == character.name:
+                kind = "self"          # 自言自语
+            elif m.to_name in ("all", "ALL"):
+                kind = "public"        # 全体广播
+            else:
+                kind = "whisper"       # 悄悄话（我发给别人 / 别人发给我）
+            inbox.append({"round": m.round, "from": m.from_name, "to": m.to_name,
+                          "content": m.content, "private": m.is_private,
+                          "system": m.is_system, "kind": kind,
+                          "mine": m.from_name == character.name})
 
         alive_chars = self.session.query(Character).filter_by(alive=True).all()
         leaderboard = sorted(
@@ -238,6 +252,15 @@ class WorldEngine:
             "attack": "attack 消耗 4 行动点、即时造成伤害并打断对方工作，不进入回合制；"
                       "徒手固定造成 1 点伤害，持武器才按武器 damage 结算（自动取背包里伤害最高的武器）。"
                       "这是『非决斗场景』下直接攻击对方的唯一方式。",
+            "speech": "说话有三种听众，由 speak 的 to 决定，且都不消耗行动点："
+                      "to='all' 公开对全体发言，所有人都能看到；"
+                      "to=某个角色名 是悄悄话，只有你和对方能看到，第三方看不到；"
+                      "to='self' 是自言自语，只有你自己能看到。"
+                      "你回复正文里写的文字默认只有你自己可见（相当于心里话），"
+                      "想让别人听到必须调用 speak。"
+                      "inbox 里每条消息的 kind 标明可见范围：public（全体）/ whisper（只有你与对方）/ "
+                      "self（独白）/ system（系统通知），mine 表示是不是你自己发出的。"
+                      "你无法看到别人之间的悄悄话。",
             "autonomy": "以上只是客观规则。本回合说什么、调用哪些工具、如何权衡，全部由你自己决定，"
                         "系统不提供任何预设决策路线或建议。",
         }
@@ -289,7 +312,7 @@ class WorldEngine:
             self.frames.append({
                 "phase": "decision", "actor": c.name,
                 "text": dec.text or "", "order": c.id,
-                "actions": [a.get("name") for a in (dec.actions or [])],
+                "actions": [self._act_label(a) for a in (dec.actions or [])],
                 "feedback": applied["feedback"],
             })
             all_intents.extend(applied["intents"])
@@ -332,11 +355,27 @@ class WorldEngine:
         obs = self._build_observation(c, r)
         return await self.agent.decide(c, obs, TOOL_SPECS)
 
+    @staticmethod
+    def _act_label(action: dict) -> str:
+        """逐过程帧里的动作标签：speak 额外标出听众，其余用工具名。"""
+        name = action.get("name")
+        if name != T_SPEAK:
+            return name
+        to = str((action.get("args") or {}).get("to", "") or "").strip()
+        low = to.lower()
+        if low in ("all", "全体", "所有人", "大家", "公开", "world", "everyone"):
+            return "speak→全体公开"
+        if low in ("self", "me", "自己", "我", "独白", "自言自语"):
+            return "speak→自言自语"
+        return f"speak→悄悄话@{to}"
+
     async def _apply(self, c: Character, dec, r: int) -> dict:
-        # 自然语言"说的话"作为公开陈述（不改变状态）
+        # 自然语言正文 = 心里话/独白，只自己可见（to = 自己、private）。
+        # 要公开喊话或跟某人说悄悄话，必须调用 speak 工具——这样「说话」才是有意识的选择，
+        # 不会出现「模型把策略写在正文里、结果被全员捕获」的信息泄漏。
         if dec.text:
-            self.session.add(Message(round=r, from_name=c.name, to_name="all",
-                                     content=dec.text, is_private=False))
+            self.session.add(Message(round=r, from_name=c.name, to_name=c.name,
+                                     content=dec.text, is_private=True))
         # 结构化动作才真正执行（行动点由 execute_actions 内部逐条校验/扣减）
         res = execute_actions(self.session, c, dec.actions[:32], r)
         settle_gather(self.session, c, r, res["forage_n"], self.rng)
@@ -414,6 +453,14 @@ class WorldEngine:
             return (f"💰 赠予 {to}", *(p if p else self._lm("camp")))
         if T_REMEMBER in names:
             return ("📝 记录记忆", None, None)
+        if T_SPEAK in names:
+            to = str(arg_of(T_SPEAK).get("to", "") or "")
+            low = to.lower()
+            if low in ("all", "全体", "所有人", "大家", "公开", "world", "everyone"):
+                return ("📢 公开喊话", *self._lm("camp"))
+            if low in ("self", "me", "自己", "我", "独白", "自言自语") or to == c.name:
+                return ("🫧 自言自语", None, None)
+            return (f"💬 与 {to} 私语", *self._lm("camp"))
         if T_ANNOUNCE in names:
             return ("📢 公开喊话", *self._lm("camp"))
         if T_SEND in names:
