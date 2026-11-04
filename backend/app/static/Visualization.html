@@ -149,14 +149,28 @@ function makeStories(rd){
   const events=(rd.events||[]).map(e=>({type:"event",data:e}));
   const messages=(rd.messages||[]).filter(m=>!m.system && m.from && m.to && m.from!==m.to)
     .map(m=>({type:"message",data:m}));
-  // High-impact events first; preserve relative order within each priority.
-  const priority=x=>x.type==="message"?2:
-    /战争|决斗|攻击|淘汰|死亡|背叛|结盟|交易|转账/.test(x.data.type||"")?0:1;
-  return events.concat(messages).map((item,i)=>({...item,order:i})).sort((a,b)=>priority(a)-priority(b)||a.order-b.order);
+  // Backend resolves decisions/messages before end-of-round market duels.
+  // The API has no shared event/message timestamp, so never promote combat ahead
+  // of earlier decisions merely because it is dramatic.
+  return messages.concat(events);
 }
 function storyActors(item){
   if(item.type==="event")return eventActors(item.data);
   return [byName(item.data.from),byName(item.data.to)].filter(Boolean);
+}
+function deathVictims(e){
+  const type=String(e.type||""), title=String(e.title||""), detail=String(e.detail||"");
+  const names=(e.involved||[]).filter(n=>typeof n==="string");
+  if(/淘汰|死亡/.test(type))return names.length===1?names:[];
+  if(!/决斗|战争|攻击/.test(type))return [];
+  // Duel titles contain the actual victim as "Name阵亡"; never infer it from the loser.
+  return names.filter(n=>title.includes(n+"阵亡")||detail.includes(n+" 阵亡")||detail.includes(n+"阵亡"));
+}
+function killInReplay(name){
+  const a=byName(name);
+  if(!a||!a.alive)return;
+  a.alive=false;a.route=[];a.tx=a.x;a.ty=a.y;
+  effects.push({kind:"death",from:a,to:null,label:name+" 阵亡",start:performance.now(),duration:1800});
 }
 function showStory(item){
   const actors=storyActors(item);
@@ -172,6 +186,8 @@ function showStory(item){
     el("storyTitle").textContent=e.title||e.type||"未命名事件";
     el("storyDetail").textContent=e.detail||"日志没有提供更多细节";
     playEvent(e,false);
+    // Apply explicit combat/elimination deaths at their recorded event, not round end.
+    for(const name of deathVictims(e))killInReplay(name);
   }else{
     const m=item.data;
     el("storyKind").textContent=m.private?"私聊":"公开对话";
@@ -363,7 +379,7 @@ function showRound(index, seek=false) {
   storyQueue=makeStories(rd);storyIndex=0;storyActive=false;focusNames.clear();
   el("storyKind").textContent="第 "+rd.round+" 回合";
   el("storyTitle").textContent=storyQueue.length+" 件可观看的事情";
-  el("storyDetail").textContent="按重要程度依次讲述；其他角色不会抢走注意力。";
+  el("storyDetail").textContent="先呈现决策交流，再按日志顺序呈现事件；跨类型精确时间未记录。";
   el("storyCount").textContent="";
   if(seek) {
     effects=[];arena=null;
@@ -378,6 +394,7 @@ function showRound(index, seek=false) {
       for(const e of replay.rounds[i].events||[]) playEvent(e,false);
       applySnapshot(replay.rounds[i]);
       agents.forEach(a=>{a.x=a.tx;a.y=a.ty;a.route=[];});
+      arena=null;effects=[];
     }
   }
   el("roundLabel").textContent="回合 "+rd.round+" / "+replay.rounds[replay.rounds.length-1].round;
@@ -453,6 +470,8 @@ function drawBuilding(b) {
 
 function drawAgent(a) {
   if (!a.alive) return;
+  ctx.save();
+  if(storyActive&&!focusNames.has(a.name))ctx.globalAlpha=.23;
   ctx.beginPath();
   ctx.arc(a.x,a.y,13,0,Math.PI*2);
   ctx.fillStyle = a.color;
