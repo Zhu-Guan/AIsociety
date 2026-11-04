@@ -223,7 +223,7 @@ function playMessage(m){
   const from=byName(m.from),to=byName(m.to);
   if(!from||!from.alive)return;
   const privateMsg=!!(m.private||m.kind==="whisper");
-  const text=String(m.content||"").replace(/\\s+/g," ").slice(0,38);
+  const text=String(m.content||"").replace(/\s+/g," ").slice(0,38);
   if(to&&to.alive){
     const cx=clamp((from.x+to.x)/2,140,1140),cy=clamp((from.y+to.y)/2,100,620);
     routeTo(from,cx-36,cy);routeTo(to,cx+36,cy);
@@ -443,7 +443,8 @@ function updateAgents() {
 function loop() {
   drawWorld();
   updateAgents();
-  agents.forEach(drawAgent);\n  drawEffects(performance.now());
+  agents.forEach(drawAgent);
+  drawEffects(performance.now());
   requestAnimationFrame(loop);
 }
 loop();
