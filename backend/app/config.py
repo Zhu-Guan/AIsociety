@@ -98,6 +98,8 @@ RESTAURANT_MENU = [
 DAILY_STOCK = int(os.environ.get("WORLD_DAILY_STOCK", "2"))   # 每种食物每天(每回合)仅供应 2 份
 ATTACK_POWER_RANGE = (10, 25)
 MAX_ACTIONS_PER_TURN = 4          # 旧硬上限（动作数量），现在由行动点(AP)系统真正约束
+# 下面几个 AP 常量只是「内置默认值」。用户可在仪表盘编辑，运行时一律以 app/rules.py 为准；
+# 环境变量仅影响全新数据库第一次启动时的初始值。
 AP_PER_TURN = int(os.environ.get("WORLD_AP_PER_TURN", "4"))   # 每回合回满的行动点数
 OBSERVATION_HISTORY_ROUNDS = 3  # 角色能回看的最近回合消息数
 

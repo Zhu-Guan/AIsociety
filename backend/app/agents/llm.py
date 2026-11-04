@@ -82,13 +82,13 @@ def any_live_available(session) -> bool:
         return False
     return any(_key_for(c) for c in chars)
 
+from .. import rules as ap_rules
 from ..config import (
-    AP_PER_TURN, BACKPACK_SLOTS, CAMPS, DAILY_STOCK, JOB_AP_PER_DAY,
+    BACKPACK_SLOTS, CAMPS, DAILY_STOCK,
     JOBS, MAX_FOOD, MAX_HP, MED_DAILY_STOCK, RESTAURANT_MENU, MEDICINE_MENU,
     WEAPON_MENU, WEAPON_DAILY_STOCK, SEED, STACK_MAX, is_force_mock,
 )
 from ..db import Character
-from ..agents.tools import ACTION_AP_COST
 
 
 @dataclass
@@ -228,10 +228,10 @@ class MockLLM:
                 actions.append(a)
 
         # 仅做行动点预算裁剪（合法性约束，不是策略）
-        budget = observation.get("self", {}).get("action_points", AP_PER_TURN)
+        budget = observation.get("self", {}).get("action_points", ap_rules.per_turn())
         pruned, spent = [], 0
         for a in actions:
-            c = ACTION_AP_COST.get(a["name"], 1)
+            c = ap_rules.ap_cost(a["name"])
             if spent + c <= budget:
                 pruned.append(a)
                 spent += c
@@ -263,14 +263,9 @@ class OpenAICompatClient:
             f"'self' 自言自语（只有你自己可见）。"
             f"你的策略、底牌、对他人的真实评价，用悄悄话或独白才不会暴露给所有人。"
             f"你只能看到发给你的消息、全体广播、以及你自己发出的消息；别人之间的悄悄话你看不到。\n"
-            f"行动点(AP)：每回合回满 {AP_PER_TURN} 点，调用工具才消耗——"
-            f"speak 说话 0 点（不消耗），"
-            f"remember/respond_alliance/eat/use_medicine/duel 各 1 点，"
-            f"transfer_gold/propose_alliance/forage/start_job/buy_food/buy_medicine/buy_weapon 各 2 点，attack 4 点；"
-            f"抢购时选择 mode=duel 再额外消耗 1 点，AP 不足则自动改为竞价；"
-            f"自然语言发言不消耗 AP。\n"
-            f"背包：共 {BACKPACK_SLOTS} 格，同种物品每格最多叠 {STACK_MAX} 份，物品分 food / medicine 两类。"
-            f"餐厅购得的食物、医院购得的药品与采集野菜一律先进背包，不自动生效；"
+            f"行动点(AP)：{ap_rules.ap_summary_text()}\n"
+            f"背包：共 {BACKPACK_SLOTS} 格，同种物品每格最多叠 {STACK_MAX} 份，物品分 food / medicine / weapon 三类。"
+            f"餐厅购得的食物、医院购得的药品、武器库购得的武器与采集野菜一律先进背包，不自动生效；"
             f"eat 食用食物回复饱食度（1 株野菜=1 饱食度，上限 {MAX_FOOD}），"
             f"use_medicine 使用药品回复生命（上限 {MAX_HP}），两类不可混用。\n"
             f"餐厅：每道菜每天(每回合)仅供应 {DAILY_STOCK} 份。buy_food 只登记购买意向，回合末统一裁决。\n"
@@ -279,23 +274,23 @@ class OpenAICompatClient:
             f"武器库：每种武器每天(每回合)仅供应 {WEAPON_DAILY_STOCK} 份，各武器价格与伤害见 weapons 菜单；"
             f"buy_weapon 只登记购买意向（可一次买多把，由你决定数量），裁决规则与餐厅一致；"
             f"武器存入背包后，attack 与决斗会自动取背包里伤害最高的武器结算，徒手攻击固定 1 点伤害。\n"
-            f"争抢方式：购买意向的 mode 可为 bid（竞价，按 bid 加价降序分配名额）或 duel（决斗，额外 1 AP）。"
+            f"争抢方式：购买意向的 mode 可为 bid（竞价，按 bid 加价降序分配名额）或 duel（决斗，额外 {ap_rules.duel_ap_cost()} AP）。"
             f"多人争抢时决斗组两两对战，胜者优先占名额，剩余名额由竞价者按加价递补；"
             f"赢家按 标价+bid 付款，落标者不扣金币、仅损失 AP。\n"
             f"决斗主要出现在两类场景：抢购限量物品（餐厅/医院/武器库选 mode=duel）与工作中被打断（受 duel 工具波及）；"
-            f"duel 工具消耗 1 AP，可对任意角色（含正在工作者）主动发起，对方是『被发起决斗的人』、由他先攻击。"
+            f"duel 工具消耗 {ap_rules.ap_cost('duel')} AP，可对任意角色（含正在工作者）主动发起，对方是『被发起决斗的人』、由他先攻击。"
             f"决斗是回合制：被发起者先攻击，之后一人一下交替出招；第 1 个决斗回合双方都不能逃跑，"
             f"从第 2 个回合起每方每回合都可能选择逃跑；直到有一方生命归零（死亡并被淘汰，对方掠夺其背包全部物品）"
             f"或有人逃跑才结束，也可能打满上限按剩余生命判胜负。决斗中每回合各方只能做一个动作——"
             f"用武器攻击（取背包里最高伤害武器）、喝药回血、或进食补能；徒手攻击固定 1 点伤害，持武器才按武器伤害。"
             f"决斗会打断双方正在进行的工作（工作中断、需重新开工）。\n"
-            f"城镇工作：start_job 开始一份工作即进入第 1 个工作日（消耗 2 AP），工作锁定，"
+            f"城镇工作：start_job 开始一份工作即进入第 1 个工作日（消耗 {ap_rules.ap_cost('start_job')} AP），工作锁定，"
             f"必须做满 duration 个工作日，期间不能换工作或退出；此后每个工作日系统自动消耗 "
-            f"{JOB_AP_PER_DAY} AP、发放当日薪酬、扣除 food_cost 饱食度；"
+            f"{ap_rules.job_ap_per_day()} AP、发放当日薪酬、扣除 food_cost 饱食度；"
             f"做满工期额外获得完工财富 bonus。金币没有上限。"
             f"例外：若被卷入决斗，工作立即中断、需重新开工，自下一回合起不再发日薪；工作中的角色不免疫决斗。\n"
             f"采集：forage 每回合限一次，结算获得 3~5 株野菜存入背包。\n"
-            f"攻击：attack 消耗 4 行动点，立即造成生命伤害（不进入回合制）。徒手固定 1 点伤害；"
+            f"攻击：attack 消耗 {ap_rules.ap_cost('attack')} 行动点，立即造成生命伤害（不进入回合制）。徒手固定 1 点伤害；"
             f"背包有武器时自动取伤害最高的武器结算（武器伤害见 weapons 菜单）。\n"
             f"以上只是客观规则。本回合说什么、调用哪些工具、如何权衡，全部由你自己决定；"
             f"系统不提供任何预设决策路线或建议。想说的话请用 speak 表达，并自主调用工具来行动。\n"

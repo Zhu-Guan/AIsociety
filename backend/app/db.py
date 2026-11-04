@@ -217,6 +217,28 @@ def save_jobs(session, items: list) -> None:
     _save_catalog(session, "job", items)
 
 
+# ---------- 行动点(AP)规则存储 ----------
+# 与目录一样整表 JSON 存 KV，随每回合归档进存档；具体校验/访问由 rules.py 负责。
+AP_RULES_KEY = "rules:ap"
+
+
+def load_ap_rules(session) -> dict | None:
+    row = session.get(KV, AP_RULES_KEY)
+    if row is not None and row.value:
+        try:
+            data = json.loads(row.value)
+            return data if isinstance(data, dict) else None
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
+def save_ap_rules(session, rules: dict) -> None:
+    session.merge(KV(key=AP_RULES_KEY,
+                     value=json.dumps(rules, ensure_ascii=False)))
+    session.commit()
+
+
 # ---------- 名册（阵容）存储 ----------
 # 用户可以把「当前有哪些角色、各用什么模型/性格/目标」保存成自己的默认阵容，
 # 「重置世界」时按这份阵容重建，而不是回到内置的 CAMPS 默认名册。

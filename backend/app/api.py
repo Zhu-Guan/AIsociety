@@ -5,7 +5,7 @@ import os
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
-from . import saves
+from . import rules as ap_rules, saves
 from .bus import bus
 from .db import (
     Alliance, Character, Event, Message, Round, SessionLocal, clear_roster, fill_stock,
@@ -201,6 +201,8 @@ def register_routes(app: FastAPI) -> None:
         saves.load_into_live(save_id)
         new_engine = make_engine(SessionLocal(), e.agent)
         new_engine.bind_save(saves.get_meta(save_id))
+        # 存档里带着当时的 AP 规则（KV 一并被覆盖），进程级规则要跟着切回去
+        ap_rules.load_rules(new_engine.session)
         app.state.engine = new_engine
         return {"ok": True, "msg": f"已载入「{new_engine.save_name}」，从第 {new_engine.current_round} 回合继续",
                 "save": new_engine.save_info(), "state": new_engine.state_summary()}
@@ -256,9 +258,10 @@ def register_routes(app: FastAPI) -> None:
 
     @app.get("/api/ap_costs")
     async def get_ap_costs():
-        """完整的行动点(AP)消耗清单——供前端实时核查。"""
-        from .agents.tools import ACTION_AP_COST
-        from .config import AP_PER_TURN, DUEL_AP_COST, JOB_AP_PER_DAY
+        """完整的行动点(AP)消耗清单——供前端实时核查与编辑。
+
+        所有数值一律取 rules 的「当前值」，不读静态常量，保证界面、引擎扣点、模型提示三者一致。
+        """
         rows = [
             ("speak",           "说话",              "可指定听众：to='all' 全体公开 / 某个角色名 悄悄话（仅你与对方可见）/ 'self' 自言自语；正文默认只有自己可见"),
             ("send_message",     "私聊（旧接口）",     "等价于 speak(to=某角色名)，保留兼容旧存档"),
@@ -267,7 +270,7 @@ def register_routes(app: FastAPI) -> None:
             ("respond_alliance", "回应结盟",          "接受/拒绝发给自己的结盟提议"),
             ("eat",              "进食",              "消耗背包食物，回复饱食度"),
             ("use_medicine",     "用药",              "消耗背包药品，回复生命"),
-            ("duel",             "发起决斗",          "向任意角色主动发起回合制决斗（本项即 1 AP）"),
+            ("duel",             "发起决斗",          "向任意角色主动发起回合制决斗"),
             ("transfer_gold",    "转账",              "转账金币给另一角色"),
             ("propose_alliance", "提议结盟",          "向另一角色提议结盟"),
             ("forage",           "采集",              "去森林采集 3~5 株野菜入背包"),
@@ -275,23 +278,71 @@ def register_routes(app: FastAPI) -> None:
             ("buy_food",         "餐厅购买意向",      "登记餐厅购买意向，回合末统一裁决"),
             ("buy_medicine",     "医院购买意向",      "登记医院购买意向，回合末统一裁决"),
             ("buy_weapon",       "武器库购买意向",    "登记武器库购买意向（可买 1 把或多把），回合末统一裁决"),
-            ("attack",           "攻击",              "攻击另一角色，消耗 4 行动点、即时造成伤害、打断对方工作；徒手 1 伤害，持武器按武器伤害（非决斗场景）"),
+            ("attack",           "攻击",              "攻击另一角色，即时造成伤害、打断对方工作；徒手 1 伤害，持武器按武器伤害（非决斗场景）"),
         ]
-        costs = [{"tool": t, "name": n, "ap": ACTION_AP_COST.get(t, 1),
-                  "note": d, "kind": "tool"} for t, n, d in rows]
+        costs = [{"tool": t, "name": n, "ap": ap_rules.ap_cost(t),
+                  "note": d, "kind": "tool", "editable": True} for t, n, d in rows]
+        buy_ap = ap_rules.ap_cost("buy_food")
+        extra = ap_rules.duel_ap_cost()
         costs += [
-            {"tool": "job_daily", "name": "工作期间每工作日（自动扣）", "ap": JOB_AP_PER_DAY,
+            {"tool": "job_daily", "name": "工作期间每工作日（自动扣）", "ap": ap_rules.job_ap_per_day(),
              "note": "由 process_jobs 在回合开始自动扣除，不经过工具；被决斗打断后不再扣",
-             "kind": "auto"},
-            {"tool": "duel_mode", "name": "抢购选 mode=duel（额外扣）", "ap": DUEL_AP_COST,
-             "note": f"在 buy_food/buy_medicine 的 2 AP 之上再加，该次购买共 {2 + DUEL_AP_COST} AP；"
-                     "AP 不足则自动改为竞价",
-             "kind": "extra"},
+             "kind": "auto", "editable": True},
+            {"tool": "duel_mode", "name": "抢购选 mode=duel（额外扣）", "ap": extra,
+             "note": f"在 buy_food/buy_medicine/buy_weapon 的 {buy_ap} AP 之上再加，"
+                     f"该次购买共 {buy_ap + extra} AP；AP 不足则自动改为竞价",
+             "kind": "extra", "editable": True},
             {"tool": "speech", "name": "回复正文（dec.text）", "ap": 0,
-             "note": "相当于心里话/独白，只有自己可见；要公开或私聊需调用 speak", "kind": "free"},
+             "note": "相当于心里话/独白，只有自己可见；固定不消耗 AP，要公开或私聊需调用 speak",
+             "kind": "free", "editable": False},
         ]
-        return {"per_turn": AP_PER_TURN, "duel_ap_cost": DUEL_AP_COST,
-                "job_ap_per_day": JOB_AP_PER_DAY, "costs": costs}
+        return {"per_turn": ap_rules.per_turn(), "duel_ap_cost": extra,
+                "job_ap_per_day": ap_rules.job_ap_per_day(), "costs": costs,
+                "editable": True}
+
+    @app.get("/api/ap_rules")
+    async def get_ap_rules():
+        """可编辑的规则原值 + 内置默认值 + 合法范围（供弹窗与「恢复默认」使用）。"""
+        return {"rules": ap_rules.get_rules(), "defaults": ap_rules.defaults(),
+                "bounds": {"cost": [0, 20], "per_turn": [1, 20]}}
+
+    @app.post("/api/ap_rules")
+    async def update_ap_rules(request: Request):
+        """保存用户修改的行动点规则：校验 → 持久化 → 立即对引擎生效 → 广播给前端。"""
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        patch = data.get("rules", data) if isinstance(data, dict) else {}
+        s = SessionLocal()
+        try:
+            try:
+                new = ap_rules.apply_rules(s, patch)
+            except ValueError as ex:
+                raise HTTPException(400, str(ex))
+        finally:
+            s.close()
+        # 引擎持有长生命周期 session，identity map 里可能还缓存着旧的 action_points_max
+        try:
+            eng().session.expire_all()
+        except Exception:
+            pass
+        await bus.publish({"type": "ap_rules", "rules": new})
+        return {"ok": True, "rules": new, "msg": "行动点规则已更新，下一回合起按新值回满与扣点"}
+
+    @app.post("/api/ap_rules/reset")
+    async def reset_ap_rules():
+        s = SessionLocal()
+        try:
+            new = ap_rules.reset_rules(s)
+        finally:
+            s.close()
+        try:
+            eng().session.expire_all()
+        except Exception:
+            pass
+        await bus.publish({"type": "ap_rules", "rules": new})
+        return {"ok": True, "rules": new, "msg": "已恢复默认行动点规则"}
 
     @app.get("/api/characters/{name}")
     async def get_character(name: str):
@@ -547,7 +598,7 @@ def register_routes(app: FastAPI) -> None:
     @app.get("/api/town")
     async def get_town():
         """城镇职位表 + 当前在岗角色 + 本回合工作战报。"""
-        from .config import JOBS, JOB_AP_PER_DAY
+        from .config import JOBS
         s = SessionLocal()
         try:
             working = []
@@ -558,7 +609,7 @@ def register_routes(app: FastAPI) -> None:
                                     "icon": j.get("icon"), "done": j.get("done"),
                                     "duration": j.get("duration"),
                                     "remaining": j.get("remaining")})
-            return {"jobs": [dict(x) for x in JOBS], "job_ap_per_day": JOB_AP_PER_DAY,
+            return {"jobs": [dict(x) for x in JOBS], "job_ap_per_day": ap_rules.job_ap_per_day(),
                     "working": working, "job_report": eng().job_report}
         finally:
             s.close()
@@ -761,7 +812,7 @@ def register_routes(app: FastAPI) -> None:
     @app.post("/api/characters")
     async def add_character(request: Request):
         import random
-        from .config import AP_PER_TURN, CAMPS, GOALS_POOL, INIT_FOOD, INIT_GOLD_RANGE, INIT_HP
+        from .config import CAMPS, GOALS_POOL, INIT_FOOD, INIT_GOLD_RANGE, INIT_HP
         e = eng()
         if e.running:
             raise HTTPException(400, "模拟运行中，请先「⏸ 暂停」再增删角色")
@@ -803,7 +854,7 @@ def register_routes(app: FastAPI) -> None:
                 personality=personality, goals=goals,
                 gold=rng.randint(*INIT_GOLD_RANGE), food=INIT_FOOD, hp=INIT_HP,
                 status="alive", alive=True, trust={}, notes=[], backpack=[], job={},
-                action_points=AP_PER_TURN, action_points_max=AP_PER_TURN,
+                action_points=ap_rules.per_turn(), action_points_max=ap_rules.per_turn(),
                 pos_x=50 + 30 * rng.uniform(-1, 1), pos_y=50 + 30 * rng.uniform(-1, 1),
                 current_action="😶 静观",
             )

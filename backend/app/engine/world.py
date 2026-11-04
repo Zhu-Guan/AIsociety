@@ -17,11 +17,11 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from .. import saves
+from .. import rules as ap_rules, saves
 from ..bus import bus
 from ..config import (
-    AP_PER_TURN, BACKPACK_SLOTS, DAILY_STOCK, DUEL_AP_COST, FOOD_PER_ROUND,
-    HP_LOSS_NO_FOOD, INIT_FOOD, INIT_GOLD_RANGE, INIT_HP, JOBS, JOB_AP_PER_DAY,
+    BACKPACK_SLOTS, DAILY_STOCK, FOOD_PER_ROUND,
+    HP_LOSS_NO_FOOD, INIT_FOOD, INIT_GOLD_RANGE, INIT_HP, JOBS,
     MAP_LANDMARKS, MAP_SIZE, MAX_FOOD, MAX_HP, MAX_ROUNDS, MED_DAILY_STOCK,
     OBSERVATION_HISTORY_ROUNDS, SEED, STACK_MAX, TICK_INTERVAL, WEAPON_DAILY_STOCK,
     WEAPON_MENU, is_force_mock, make_roster,
@@ -34,7 +34,7 @@ from ..db import (
 from .actions import (execute_actions, process_jobs, settle_gather, settle_market,
                       settle_pure_duels)
 from ..agents.llm import any_live_available, count_live
-from ..agents.tools import (TOOL_SPECS, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL,
+from ..agents.tools import (build_tool_specs, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL,
                             T_FORAGE, T_START_JOB, T_PROPOSE, T_TRANSFER, T_REMEMBER,
                             T_ANNOUNCE, T_SEND, T_SPEAK, T_EAT, T_USE_MEDICINE)
 
@@ -120,7 +120,7 @@ class WorldEngine:
                 gold=self.rng.randint(*INIT_GOLD_RANGE),
                 food=INIT_FOOD, hp=INIT_HP, status="alive", alive=True,
                 trust={}, notes=[], backpack=[], job={},
-                action_points=AP_PER_TURN, action_points_max=AP_PER_TURN,
+                action_points=ap_rules.per_turn(), action_points_max=ap_rules.per_turn(),
                 pos_x=px, pos_y=py, current_action="😶 静观",
             )
             c.api_base_url = item.get("base_url") or ""
@@ -157,6 +157,9 @@ class WorldEngine:
         self.market_status = None
         self.job_report = []
         self.initialize(roster=saved_roster or None)
+        # 清表把整张 KV 也清了；AP 规则属于全局调参，和 Key / 阵容一样要保留，
+        # 不能让用户每重置一次就重填一遍消耗表。
+        ap_rules.keep_rules(self.session)
         if saved_roster:
             save_roster(self.session, saved_roster)
         if keep:
@@ -266,11 +269,7 @@ class WorldEngine:
 
         # 规则只做客观陈述，不含任何策略建议
         rules = {
-            "action_points": f"每回合回满 {AP_PER_TURN} 行动点；调用工具才消耗 AP，自然语言发言不消耗。"
-                             "说话/记忆/回应结盟/进食/用药/发起决斗(duel)各 1 点，"
-                             "转账/结盟/采集/开工/登记购买各 2 点，攻击 4 点；"
-                             f"抢购时选择 mode=duel 再额外消耗 {DUEL_AP_COST} 点（该次购买共 3 点），"
-                             "AP 不足则自动改为竞价。",
+            "action_points": ap_rules.ap_summary_text(),
             "backpack": f"背包共 {BACKPACK_SLOTS} 格，同种物品每格最多叠 {STACK_MAX} 份；物品分 food / medicine / weapon 三类。"
                         "餐厅购得的食物、医院购得的药品、武器库购得的武器与采集的野菜一律先进背包，不自动生效。"
                         f"eat 食用食物回复饱食度（1 株野菜=1 饱食度，上限 {MAX_FOOD}）；"
@@ -295,9 +294,9 @@ class WorldEngine:
                     "从第 2 个回合起每方每回合都可能逃跑；直到有人生命归零（死亡并被淘汰、对方掠夺其背包）"
                     "或有人逃跑才结束，也可能打满上限按剩余生命判胜负。"
                     "胜者优先占名额；落败/阵亡者失去名额。决斗会打断双方正在进行的工作。",
-            "town_jobs": f"start_job 开始一份工作即进入第 1 个工作日（本次调用消耗 2 AP）。"
+            "town_jobs": f"start_job 开始一份工作即进入第 1 个工作日（本次调用消耗 {ap_rules.ap_cost('start_job')} AP）。"
                          "工作一旦开始就锁定，必须做满 duration 个工作日，期间不能换工作或退出。"
-                         f"此后每个工作日系统自动消耗 {JOB_AP_PER_DAY} AP、发放当日薪酬、扣除 food_cost 饱食度；"
+                         f"此后每个工作日系统自动消耗 {ap_rules.job_ap_per_day()} AP、发放当日薪酬、扣除 food_cost 饱食度；"
                          "做满工期额外获得完工财富 bonus。金币没有上限。"
                          "例外：若被卷入决斗（无论主动发起还是被挑战），工作立即中断、需重新开工，"
                          "自下一回合起不再发日薪（本回合已领日薪不追回）。工作中的角色不免疫决斗。",
@@ -340,9 +339,12 @@ class WorldEngine:
             else:
                 c.hp -= HP_LOSS_NO_FOOD
                 c.food = 0
-        # 1.5) 行动点回满
+        # 1.5) 行动点回满：以「当前规则」为准，而不是角色行里可能过期的 action_points_max。
+        # 用户在仪表盘改了每回合满 AP 后，下一回合立刻按新值生效。
+        cap = ap_rules.per_turn()
         for c in self.session.query(Character).filter_by(alive=True).all():
-            c.action_points = c.action_points_max
+            c.action_points = cap
+            c.action_points_max = cap
         self.session.commit()
 
         # 1.6) 城镇工作：自动结算每个"正在工作"角色的工作日
@@ -410,7 +412,8 @@ class WorldEngine:
 
     async def _turn(self, c: Character, r: int):
         obs = self._build_observation(c, r)
-        return await self.agent.decide(c, obs, TOOL_SPECS)
+        # 每次决策重新构建工具清单，让模型看到的 AP 消耗与引擎实际扣点始终一致
+        return await self.agent.decide(c, obs, build_tool_specs())
 
     @staticmethod
     def _act_label(action: dict) -> str:
@@ -603,7 +606,7 @@ class WorldEngine:
             "daily_stock": DAILY_STOCK, "med_stock": MED_DAILY_STOCK,
             "weapon_stock": WEAPON_DAILY_STOCK,
             "backpack_slots": BACKPACK_SLOTS, "stack_max": STACK_MAX,
-            "jobs": [dict(j) for j in load_jobs(self.session)], "job_ap_per_day": JOB_AP_PER_DAY,
+            "jobs": [dict(j) for j in load_jobs(self.session)], "job_ap_per_day": ap_rules.job_ap_per_day(),
             "job_report": self.job_report,
             "market_status": self.market_status,
             "llm_mode": "live" if any_live_available(self.session) else "mock",
@@ -667,7 +670,7 @@ class WorldEngine:
             "daily_stock": DAILY_STOCK, "med_stock": MED_DAILY_STOCK,
             "weapon_stock": WEAPON_DAILY_STOCK,
             "backpack_slots": BACKPACK_SLOTS, "stack_max": STACK_MAX,
-            "jobs": [dict(j) for j in load_jobs(self.session)], "job_ap_per_day": JOB_AP_PER_DAY,
+            "jobs": [dict(j) for j in load_jobs(self.session)], "job_ap_per_day": ap_rules.job_ap_per_day(),
             "job_report": self.job_report,
             "market_status": self.market_status,
             "llm_mode": "live" if any_live_available(self.session) else "mock",

@@ -221,6 +221,24 @@
   .ap-tbl tr.k-extra td.ap{color:#f778ba;}
   .ap-tbl tr.k-auto td.ap{color:var(--warn);}
   .ap-tbl tr.k-free td.ap{color:var(--good);}
+  /* 行动点规则编辑弹窗 */
+  .ap-edit-btn{margin-left:10px;padding:2px 9px;font-size:11px;border:1px solid var(--line);
+    background:var(--panel);color:var(--text);border-radius:6px;cursor:pointer;}
+  .ap-edit-btn:hover{border-color:var(--accent);color:var(--accent);}
+  .ap-top{display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:var(--panel2);
+    border:1px solid var(--line);border-radius:9px;padding:10px 12px;margin-bottom:9px;}
+  .ap-top label{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:7px;}
+  .ap-num{width:62px;min-width:0;background:#0e1116;border:1px solid var(--line);border-radius:6px;
+    color:var(--text);padding:4px 6px;font-size:13px;text-align:center;box-sizing:border-box;}
+  .ap-hint{font-size:11px;color:var(--muted);line-height:1.6;margin:0 0 9px;}
+  .ap-edit-tbl{width:100%;border-collapse:collapse;font-size:11px;}
+  .ap-edit-tbl th,.ap-edit-tbl td{border-top:1px solid var(--line);padding:5px 7px;
+    text-align:left;vertical-align:middle;}
+  .ap-edit-tbl th{color:var(--muted);font-weight:500;}
+  .ap-edit-tbl td.code{font-family:monospace;font-size:10px;color:var(--muted);white-space:nowrap;}
+  .ap-edit-tbl td.note{color:var(--muted);font-size:10px;line-height:1.45;}
+  .ap-edit-tbl tr.k-free td{opacity:.65;}
+  .ap-edit-tbl .fixed{font-size:11px;color:var(--good);font-weight:700;}
   /* 角色增删 */
   .card{position:relative;}
   .del-x{position:absolute;top:5px;right:6px;font-size:11px;color:var(--muted);
@@ -289,6 +307,20 @@
       <span class="spacer"></span>
       <button onclick="closeCatalog()">取消</button>
       <button class="primary" onclick="saveCatalog()">💾 保存</button>
+    </div>
+  </div>
+</div>
+
+<div id="apModal" class="modal">
+  <div class="modal-backdrop" onclick="closeApRules()"></div>
+  <div class="modal-card wide" style="width:620px">
+    <div class="modal-head"><h3>⚡ 编辑行动点规则</h3><span class="x" onclick="closeApRules()">✕</span></div>
+    <div class="modal-body" id="apBody"></div>
+    <div class="modal-foot">
+      <button onclick="resetApRules()">↺ 填入默认值</button>
+      <span class="spacer"></span>
+      <button onclick="closeApRules()">取消</button>
+      <button class="primary" onclick="saveApRules()">💾 保存</button>
     </div>
   </div>
 </div>
@@ -497,6 +529,7 @@ function connectWS(){
         else if (d.kind === "weapon") state.weaponsMenu = d.items || state.weaponsMenu;
         else if (d.kind === "job") state.jobs = d.items || state.jobs;
       }
+      else if (d.type === "ap_rules"){ loadApCosts(); }
       else if (d.type === "frame"){
         state.frame = d.frame; state.frameIndex = d.index; state.frameTotal = d.total;
         if (d.frame && d.frame.state){ state.summary = d.frame.state; state.running = d.frame.state.running; applyMeta(d.frame.state); }
@@ -1084,12 +1117,90 @@ function apHTML(){
       <td class="ap">${Number(x.ap)}</td>
       <td style="color:var(--muted)">${esc(x.note)}</td>
     </tr>`).join("");
+  const buyAP = Number((d.costs || []).find(x => x.tool === "buy_food")?.ap ?? 2);
   return `<details class="ap-panel" open>
-      <summary>⚡ 行动点消耗表（每回合回满 ${Number(d.per_turn)} AP · 点击折叠）</summary>
-      <div class="ap-note">主动发起/选择决斗额外 ${Number(d.duel_ap_cost)} AP：抢购 mode=duel 的购买意向 = 2 + ${Number(d.duel_ap_cost)} = ${2 + Number(d.duel_ap_cost)} AP；工作期间每工作日自动扣 ${Number(d.job_ap_per_day)} AP。</div>
+      <summary>⚡ 行动点消耗表（每回合回满 ${Number(d.per_turn)} AP · 点击折叠）<button class="ap-edit-btn" onclick="event.preventDefault();event.stopPropagation();openApRules()">✏️ 编辑数值</button></summary>
+      <div class="ap-note">抢购 mode=duel 在 ${buyAP} AP 之上额外 ${Number(d.duel_ap_cost)} AP = 共 ${buyAP + Number(d.duel_ap_cost)} AP；工作期间每工作日自动扣 ${Number(d.job_ap_per_day)} AP。数值可在弹窗里改，下一回合起按新值回满与扣点。</div>
       <table class="ap-tbl"><thead><tr><th>动作</th><th>工具 / 来源</th><th>AP</th><th>说明</th></tr></thead>
       <tbody>${rows}</tbody></table>
     </details>`;
+}
+
+/* ---------- 行动点规则编辑（每回合满 AP + 逐项消耗）---------- */
+let apDraft = null;
+async function loadApCosts(){
+  try {
+    state.apCosts = await fetchJSON("/api/ap_costs");
+    // 顺带刷一次状态：改了满 AP 后角色卡片上的「x/y AP」应该立刻跟着变
+    const s = await fetchJSON("/api/state");
+    state.summary = s; state.running = s.running; applyMeta(s);
+    render();
+  } catch(e){ console.error(e); }
+}
+async function openApRules(){
+  try {
+    const d = await fetchJSON("/api/ap_costs");
+    apDraft = {per_turn:d.per_turn, duel_ap_cost:d.duel_ap_cost,
+               job_ap_per_day:d.job_ap_per_day, costs:(d.costs || []).filter(x => x.kind === "tool")};
+    renderApRules();
+    document.getElementById("apModal").classList.add("open");
+  } catch(e){ alert("读取行动点规则失败：" + e.message); }
+}
+function closeApRules(){ document.getElementById("apModal").classList.remove("open"); }
+function renderApRules(){
+  const body = document.getElementById("apBody");
+  if (!body || !apDraft) return;
+  const rows = apDraft.costs.map(x => `
+    <tr class="k-${esc(x.kind)}"><td>${esc(x.name)}</td><td class="code">${esc(x.tool)}</td>
+      <td><input class="ap-num" id="apc_${esc(x.tool)}" type="number" min="0" max="20" step="1" value="${Number(x.ap)}"></td>
+      <td class="note">${esc(x.note)}</td></tr>`).join("");
+  body.innerHTML = `
+    <div class="ap-top">
+      <label>每回合回满 <input class="ap-num" id="ap_per_turn" type="number" min="1" max="20" step="1" value="${Number(apDraft.per_turn)}"></label>
+      <label>决斗附加 <input class="ap-num" id="ap_duel" type="number" min="0" max="20" step="1" value="${Number(apDraft.duel_ap_cost)}"></label>
+      <label>工作每日 <input class="ap-num" id="ap_job" type="number" min="0" max="20" step="1" value="${Number(apDraft.job_ap_per_day)}"></label>
+    </div>
+    <div class="ap-hint">所有数值取 0–20 的整数（每回合满 AP 至少 1），填 0 = 该动作免费。
+      回复正文是独白、固定不扣点。保存后引擎扣点、模型收到的工具描述与系统提示会一起更新。</div>
+    <table class="ap-edit-tbl"><thead><tr><th>动作</th><th>工具 / 来源</th><th>AP</th><th>说明</th></tr></thead>
+      <tbody>${rows}</tbody></table>`;
+}
+async function resetApRules(){
+  try {
+    const def = (await fetchJSON("/api/ap_rules")).defaults || {};
+    apDraft = {
+      per_turn: def.per_turn ?? 4,
+      duel_ap_cost: def.duel_ap_cost ?? 1,
+      job_ap_per_day: def.job_ap_per_day ?? 2,
+      costs: apDraft.costs.map(x => ({...x, ap: (def.costs && def.costs[x.tool] !== undefined)
+        ? def.costs[x.tool] : x.ap}))
+    };
+    renderApRules();
+  } catch(e){ alert("读取默认值失败：" + e.message); }
+}
+async function saveApRules(){
+  if (!apDraft) return;
+  const num = (id) => {
+    const el = document.getElementById(id);
+    return el ? (parseInt(el.value, 10) || 0) : null;
+  };
+  const pt = num("ap_per_turn"), du = num("ap_duel"), jb = num("ap_job");
+  if (pt === null || pt < 1 || pt > 20){ alert("每回合满行动点必须是 1–20 的整数"); return; }
+  for (const [v, label] of [[du, "决斗附加"], [jb, "工作每日"]]){
+    if (v === null || v < 0 || v > 20){ alert(`「${label}」必须是 0–20 的整数`); return; }
+  }
+  const patch = {per_turn:pt, duel_ap_cost:du, job_ap_per_day:jb, costs:{}};
+  for (const x of apDraft.costs){
+    const v = num("apc_" + x.tool);
+    if (v === null || v < 0 || v > 20){ alert(`「${x.name}」必须是 0–20 的整数`); return; }
+    patch.costs[x.tool] = v;
+  }
+  try {
+    await fetchJSON("/api/ap_rules", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({rules:patch})});
+    await loadApCosts();
+    closeApRules();
+  } catch(e){ alert("保存失败：" + e.message); }
 }
 
 function histRow(m){
@@ -1534,6 +1645,10 @@ window.saveCatalog = saveCatalog;
 window.resetCatalog = resetCatalog;
 window.addCatItem = addCatItem;
 window.delCatItem = delCatItem;
+window.openApRules = openApRules;
+window.closeApRules = closeApRules;
+window.saveApRules = saveApRules;
+window.resetApRules = resetApRules;
 window.toggleStepMode = toggleStepMode;
 window.stepNext = stepNext;
 window.saveCharApi = saveCharApi;

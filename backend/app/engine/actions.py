@@ -8,7 +8,7 @@
 - 决斗是回合制对战，适用于所有决斗场景（餐厅/医院抢购、独立 duel 工具）：
   被发起决斗的人先攻击，一人一下交替；第 1 决斗回合双方都不能逃跑，
   从第 2 回合起每方每回合都可能逃跑；直到有人死亡(HP<=0)或逃跑才结束。
-  主动发起/选择决斗额外消耗 DUEL_AP_COST 行动点；决斗会打断双方工作。
+  主动发起/选择决斗额外消耗「当前规则」的决斗附加 AP；决斗会打断双方工作。
 - 城镇工作(start_job)一旦开始就锁定，之后每个工作日由 process_jobs 自动结算；
   若被卷入决斗则立即中断，需重新开工。
 - 背包是格子模型：总 BACKPACK_SLOTS 格，同种物品每格最多叠 STACK_MAX 份；
@@ -19,17 +19,18 @@ from typing import Dict, List
 
 from sqlalchemy.orm import Session
 
+from .. import rules
 from ..config import (
-    BACKPACK_SLOTS, STACK_MAX, DAILY_STOCK, DUEL_AP_COST,
+    BACKPACK_SLOTS, STACK_MAX, DAILY_STOCK,
     DUEL_FLEE_CHANCE, DUEL_FLEE_DAMAGE_RANGE, DUEL_MAX_ROUNDS,
-    FORAGE_GAIN, JOB_AP_PER_DAY, JOBS,
+    FORAGE_GAIN, JOBS,
     MAX_FOOD, MAX_HP, MED_DAILY_STOCK, UNARMED_DAMAGE, WEAPON_DAILY_STOCK, WILD_VEG,
 )
 from ..db import Alliance, Character, Event, Message, Transaction, load_jobs, load_menu, load_medicine, load_weapons
 from ..agents.tools import (
     T_ANNOUNCE, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL, T_EAT, T_FORAGE,
     T_PROPOSE, T_REMEMBER, T_RESPOND, T_SEND, T_SPEAK, T_START_JOB, T_TRANSFER,
-    T_USE_MEDICINE, ACTION_AP_COST,
+    T_USE_MEDICINE,
 )
 
 
@@ -401,20 +402,27 @@ def _register_intent(session: Session, actor: Character, args: dict, kind: str,
             f"【系统】购买意向无效：金币不足（{item['name']} 标价 {item['price']} "
             f"+ 加价 {bid} = {item['price'] + bid}，你仅有 {actor.gold}）。")
         return
-    # 选择决斗方式需额外消耗 1 行动点；不足则自动降级为竞价
+    # 选择决斗方式的额外消耗也走「当前规则」，用户改了值这里立刻跟着变
+    extra = rules.duel_ap_cost()
     if mode == "duel":
-        if actor.action_points >= DUEL_AP_COST:
-            actor.action_points -= DUEL_AP_COST
+        if actor.action_points >= extra:
+            actor.action_points -= extra
         else:
             mode = "bid"
-            feedback.append("【系统】行动点不足：决斗方式需额外 1 行动点，本次已自动改为竞价方式。")
-    intents.append({
-        "name": actor.name, "item": item_name, "bid": bid, "qty": qty,
+            feedback.append(f"【系统】行动点不足：决斗方式需额外 {extra} 行动点，本次已自动改为竞价方式。")
+    # qty 展开成 qty 条独立意向：库存需求、竞价名额、逐件付款、逐件入背包才能对得上。
+    # 早期只 append 一条带 qty 的意向，而 settle_market 按「条」计需求、每件只入 1 份，
+    # 结果「一次买 3 把武器」只有 1 把进背包。上限按背包格数兜底，防异常入参撑爆结算。
+    qty = min(qty, 20)
+    row = {
+        "name": actor.name, "item": item_name, "bid": bid, "qty": 1,
         "price": int(item["price"]), "mode": mode, "kind": kind,
         "icon": item.get("icon", "🍴"),
         "restore": int(item.get(val_key, item.get("heal", 1))),
         "damage": int(item.get("damage", 0)) if kind == "weapon" else 0,
-    })
+    }
+    for _ in range(qty):
+        intents.append(dict(row))
     how = "竞价" if mode == "bid" else "决斗"
     feedback.append(
         f"【系统】你登记了 {item_name} ×{qty} 的购买意向（出价 {item['price'] + bid}，"
@@ -441,7 +449,7 @@ def execute_actions(session: Session, actor: Character, actions: List[Dict],
             feedback.append(f"【系统】未知动作被忽略：{name}")
             continue
         # ---- 行动点校验：不足则取消本次行动 ----
-        cost = ACTION_AP_COST.get(name, 1)
+        cost = rules.ap_cost(name)
         if actor.action_points < cost:
             feedback.append(
                 f"【系统】行动点不足：{name} 需 {cost} 点，你仅剩 {actor.action_points} 点，本次行动被取消。")
@@ -779,15 +787,16 @@ def settle_gather(session: Session, actor: Character, round_no: int,
 def process_jobs(session: Session, round_no: int) -> List[Dict]:
     """每回合开始时，为所有"正在工作"的角色自动结算一个工作日。
 
-    每个工作日：自动消耗 JOB_AP_PER_DAY 行动点、发放当日薪酬、扣除 food_cost 饱食度；
+    每个工作日：自动消耗 rules.job_ap_per_day() 行动点、发放当日薪酬、扣除 food_cost 饱食度；
     做满工期则额外发放完工财富并解锁（job 清空）。金币无上限。
     """
+    daily_ap = rules.job_ap_per_day()
     report: List[Dict] = []
     for c in session.query(Character).filter_by(alive=True).all():
         job = dict(c.job or {})
         if not job or int(job.get("remaining", 0)) <= 0:
             continue
-        c.action_points = max(0, c.action_points - JOB_AP_PER_DAY)
+        c.action_points = max(0, c.action_points - daily_ap)
         wage = int(job.get("daily_wage", 0))
         fc = int(job.get("food_cost", 0))
         c.gold += wage
@@ -807,7 +816,7 @@ def process_jobs(session: Session, round_no: int) -> List[Dict]:
             session.add(Message(round=round_no, from_name="系统", to_name=c.name,
                                 content=f"【系统】{job['name']} 第 {job['done']}/{job['duration']} 个工作日："
                                         f"日薪 +{wage} 金币，饱食度 -{fc}，"
-                                        f"自动消耗 {JOB_AP_PER_DAY} 行动点。还剩 {job['remaining']} 天。",
+                                        f"自动消耗 {daily_ap} 行动点。还剩 {job['remaining']} 天。",
                                 is_private=True, is_system=True))
         report.append({"name": c.name, "job": job.get("name"), "day": job["done"],
                        "duration": job.get("duration"), "wage": wage, "food_cost": fc,

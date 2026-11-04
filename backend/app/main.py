@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from . import saves
+from . import rules as ap_rules, saves
 from .agents.agent import Agent
 from .agents.llm import LLMFactory
 from .api import register_routes
@@ -33,6 +33,8 @@ async def lifespan(app: FastAPI):
             log.warning("[saves] 恢复存档失败 %s：%s", sid, ex)
 
     session = SessionLocal()
+    # 恢复上次调好的行动点规则（规则随存档存在活跃库 KV 里，必须在存档复制回来之后读）
+    ap_rules.load_rules(session)
     factory = LLMFactory()
     agent = Agent(factory)
     engine = make_engine(session, agent)

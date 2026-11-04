@@ -98,6 +98,26 @@
 | 采集/劳作 | `forage()` / `work()` | 每回合限次，按规则返还资源 |
 | 记笔记 | `remember(content)` | 写入私有记忆 |
 
+#### 行动点(AP)规则：唯一真相源 + 运行时可编辑
+
+早期版本把 AP 值写成各模块的静态常量（`config.AP_PER_TURN`、`tools.ACTION_AP_COST`），
+导致「界面 / 引擎扣点 / 模型提示词」三处各读一份，改一处就会不一致。现统一为：
+
+```
+app/rules.py（服务层：校验 + 进程级当前值 + 访问器）
+   ├─ 引擎真正扣点      actions.execute_actions / process_jobs / _register_intent
+   ├─ 工具描述          agents.tools.build_tool_specs()  ← 每次决策前重建
+   └─ 系统提示 / 观察    llm.OpenAICompatClient / world._build_observation
+```
+
+用户可在仪表盘「行动点消耗表 → ✏️ 编辑数值」修改每回合满 AP、决斗附加、工作每日、以及每个工具的消耗；
+`POST /api/ap_rules` 校验（0–20 整数，满 AP 至少 1）后写入活跃库 KV `rules:ap`，
+同时刷新进程内规则与所有角色的 `action_points_max`，并通过 WebSocket 广播给前端。
+`config.py` 里的同名常量退化为**内置默认值**。
+
+生命周期：规则随每回合归档进存档 → 重置世界时先快照再写回（不会被清空）→ 启动 / 载入存档时
+从活跃库 KV 恢复进程内规则 → 每回合回满直接用 `rules.per_turn()`，不依赖角色行里可能过期的上限。
+
 ### 4.3 "说话 ≠ 行动"的关键流程
 ```
 LLM 回复 = 自然语言正文(仅自己可见的独白)  +  若干工具调用(才是做)
