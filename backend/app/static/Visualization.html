@@ -41,6 +41,12 @@
     display: block;
   }
   p { color: #94a3b8; text-align: center; }
+  .story {max-width:1280px;margin:12px auto 0;padding:15px 20px;border:1px solid #334155;background:#172234;border-radius:12px;min-height:125px}
+  .story-head {display:flex;gap:12px;align-items:center;color:#94a3b8;font-size:13px}
+  .story-title {font-size:21px;font-weight:700;margin:9px 0 5px}
+  .story-detail {font-size:14px;color:#cbd5e1;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+  .story-count {margin-left:auto}
+  @media(max-width:800px){header{flex-wrap:wrap;gap:10px}.story{margin:10px 2vw}.story-title{font-size:17px}}
 </style>
 </head>
 <body>
@@ -52,6 +58,11 @@
 <div class="stage">
   <canvas id="game" width="1280" height="720"></canvas>
 </div>
+<section class="story" aria-live="polite">
+  <div class="story-head"><span id="storyKind">导演视角 · 等待存档</span><span class="story-count" id="storyCount"></span></div>
+  <div class="story-title" id="storyTitle">一次只讲清楚一件事</div>
+  <div class="story-detail" id="storyDetail">背景角色继续生活，关键事件按顺序突出显示。只展示存档实际记录的内容。</div>
+</section>
 <p id="agentCount">正在读取后端角色…</p><p id="eventLabel" aria-live="polite">选择存档后播放真实事件（角色路线为演出补间）</p>
 
 <script>
@@ -132,6 +143,58 @@ refreshRoster();
 // 回放时使用存档角色，不再用实时阵容覆盖。
 
 let running = false, replay = null, roundIndex = 0, eventIndex = 0, eventTimer = null;
+let storyQueue=[], storyIndex=0, focusNames=new Set(), storyActive=false;
+function makeStories(rd){
+  const events=(rd.events||[]).map(e=>({type:"event",data:e}));
+  const messages=(rd.messages||[]).filter(m=>!m.system && m.from && m.to && m.from!==m.to)
+    .map(m=>({type:"message",data:m}));
+  // High-impact events first; preserve relative order within each priority.
+  const priority=x=>x.type==="message"?2:
+    /战争|决斗|攻击|淘汰|死亡|背叛|结盟|交易|转账/.test(x.data.type||"")?0:1;
+  return events.concat(messages).map((item,i)=>({...item,order:i})).sort((a,b)=>priority(a)-priority(b)||a.order-b.order);
+}
+function storyActors(item){
+  if(item.type==="event")return eventActors(item.data);
+  return [byName(item.data.from),byName(item.data.to)].filter(Boolean);
+}
+function showStory(item){
+  const actors=storyActors(item);
+  focusNames=new Set(actors.map(a=>a.name));storyActive=true;
+  effects=[];
+  if(item.type==="event"){
+    const e=item.data;
+    el("storyKind").textContent="真实事件 · "+(e.type||"事件");
+    el("storyTitle").textContent=e.title||e.type||"未命名事件";
+    el("storyDetail").textContent=e.detail||"日志没有提供更多细节";
+    playEvent(e,false);
+  }else{
+    const m=item.data;
+    el("storyKind").textContent=m.private?"私聊":"公开对话";
+    el("storyTitle").textContent=m.from+" → "+(m.to==="all"?"所有人":m.to);
+    el("storyDetail").textContent=m.content||"（无消息内容）";
+    playMessage(m);
+  }
+  el("storyCount").textContent=(storyIndex+1)+" / "+storyQueue.length;
+}
+function finishRound(){
+  const rd=replay.rounds[roundIndex];
+  const before=new Map(agents.map(a=>[a.name,a.alive]));
+  applySnapshot(rd);
+  const dead=agents.filter(a=>before.get(a.name)&&!a.alive);
+  if(dead.length){
+    el("storyKind").textContent="回合结果";
+    el("storyTitle").textContent=dead.map(a=>a.name).join("、")+" 已死亡";
+    el("storyDetail").textContent="依据该回合存档状态确认";
+  }
+  storyActive=false;focusNames.clear();effects=[];
+  if(roundIndex===replay.rounds.length-1){
+    running=false;el("toggle").textContent="▶ 重播";
+    el("eventLabel").textContent="回放结束";
+    return;
+  }
+  showRound(roundIndex+1);
+  tickReplay();
+}
 const el = id => document.getElementById(id);
 const api = async path => {
   const r = await fetch(path,{cache:"no-store"});
@@ -276,6 +339,11 @@ function showRound(index, seek=false) {
   roundIndex=Math.max(0,Math.min(index,replay.rounds.length-1));
   eventIndex=0;
   const rd=replay.rounds[roundIndex];
+  storyQueue=makeStories(rd);storyIndex=0;storyActive=false;focusNames.clear();
+  el("storyKind").textContent="第 "+rd.round+" 回合";
+  el("storyTitle").textContent=storyQueue.length+" 件可观看的事情";
+  el("storyDetail").textContent="按重要程度依次讲述；其他角色不会抢走注意力。";
+  el("storyCount").textContent="";
   if(seek) {
     // Seeking rebuilds approximate destinations from historical events.
     // Ordinary playback never resets coordinates between rounds.
@@ -294,31 +362,20 @@ function showRound(index, seek=false) {
   el("eventLabel").textContent="第 "+rd.round+" 回合 · "+(rd.events?.length||0)+" 条事件";
 }
 function tickReplay() {
-  if(!running||!replay) return;
-  const rd=replay.rounds[roundIndex];
-  // A round is a shared time slice: all agents' events can move concurrently.
-  const events=rd.events||[];
-  for(const e of events) playEvent(e,false);
-  eventIndex=events.length;
-  el("eventLabel").textContent="第 "+rd.round+" 回合 · "+events.length+" 条事件同步演出";
-  // Keep characters visible during the round; apply deaths at its end.
-  eventTimer=setTimeout(()=>{
-    if(!running)return;
-    applySnapshot(rd);
-    if(roundIndex===replay.rounds.length-1){
-      running=false;el("toggle").textContent="▶ 重播";
-      el("eventLabel").textContent="回放结束 · "+(replay.winner?.name||replay.winner||"请查看结果");
-      return;
-    }
-    showRound(roundIndex+1);
-    tickReplay();
-  },Number(el("speed").value));
+  if(!running||!replay)return;
+  if(storyIndex<storyQueue.length){
+    showStory(storyQueue[storyIndex]);
+    storyIndex++;
+    eventTimer=setTimeout(tickReplay,Math.max(1500,Number(el("speed").value)*1.6));
+  }else{
+    eventTimer=setTimeout(finishRound,450);
+  }
 }
 function stopReplay() {running=false;clearTimeout(eventTimer);el("toggle").textContent="▶ 播放";}
 el("toggle").onclick=()=>{
   if(running){stopReplay();return;}
   if(!replay){el("eventLabel").textContent="请先加载存档";return;}
-  if(roundIndex===replay.rounds.length-1 && eventIndex>=(replay.rounds[roundIndex].events||[]).length) showRound(0);
+  if(roundIndex===replay.rounds.length-1 && storyIndex>=storyQueue.length) showRound(0,true);
   running=true;el("toggle").textContent="⏸ 暂停";tickReplay();
 };
 el("prev").onclick=()=>{stopReplay();showRound(roundIndex-1,true);};
@@ -341,7 +398,7 @@ el("loadReplay").onclick=async()=>{
       return {...(existing.get(c.name)||{}),x,y,tx:x,ty:y,name:c.name,camp:c.camp,
         color:campColors[c.camp]||"#cbd5e1",alive:true,speed:7.5};
     });
-    showRound(0);
+    showRound(0,true);
     el("agentCount").textContent=agents.length+" AI Agents · Archive replay · Real events";
   } catch(error){el("eventLabel").textContent="加载失败："+error.message;console.error(error);}
 };
@@ -389,7 +446,12 @@ function drawAgent(a) {
   const nearby=living.filter(v=>v!==a && Math.hypot(v.x-a.x,v.y-a.y)<68);
   const rank=nearby.filter(v=>v.name<a.name).length;
   const labelY=a.y-21-rank*15;
-  ctx.fillText(a.name,a.x,labelY);
+  if(!storyActive || focusNames.has(a.name))ctx.fillText(a.name,a.x,labelY);
+  if(storyActive && focusNames.has(a.name)){
+    ctx.strokeStyle="#f8fafc";ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(a.x,a.y,21,0,Math.PI*2);ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawWorld() {
