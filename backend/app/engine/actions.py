@@ -246,13 +246,12 @@ def _duel_battle(session: Session, a: Dict, b: Dict, defender: str, round_no: in
         first, second = a, b
     cf, cs = chars.get(first["name"]), chars.get(second["name"])
 
-    # 决斗打断双方工作；地图显示"决斗中"并移动到战场
+    # 决斗打断双方工作；地图显示"决斗中"。没有固定战场——双方各自停在原地开打。
     for c in (cf, cs):
         if c is None:
             continue
         _interrupt_job(session, c, round_no, "决斗")
         c.current_action = "⚔ 决斗中"
-        c.pos_x, c.pos_y = 50.0, 90.0
 
     log: List[str] = [f"先手：{first['name']}（被发起决斗的人）"]
     winner, loser, fled, killed, result = "", "", "", "", ""

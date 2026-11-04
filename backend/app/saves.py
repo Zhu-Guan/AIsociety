@@ -107,6 +107,20 @@ def get_meta(save_id: str) -> dict:
     return it
 
 
+def set_result(save_id: str, winner: dict | None = None, win_reason: str = "",
+               ended_round: int = 0) -> None:
+    """记录一局的最终结果（获胜者/理由/结束回合）到索引侧卡，便于回放与日志导出读取。"""
+    data = _read_index()
+    it = _find(data, save_id)
+    if not it:
+        return
+    it["winner"] = winner
+    it["win_reason"] = win_reason
+    it["ended_round"] = int(ended_round)
+    it["game_over"] = bool(winner or win_reason)
+    _write_index(data)
+
+
 def active_id() -> str:
     return _read_index().get("active") or ""
 

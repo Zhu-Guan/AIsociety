@@ -201,8 +201,10 @@ def register_routes(app: FastAPI) -> None:
         saves.load_into_live(save_id)
         new_engine = make_engine(SessionLocal(), e.agent)
         new_engine.bind_save(saves.get_meta(save_id))
-        # 存档里带着当时的 AP 规则（KV 一并被覆盖），进程级规则要跟着切回去
+        # 存档里带着当时的 AP 规则与游戏设置（KV 一并被覆盖），进程级配置要跟着切回去
         ap_rules.load_rules(new_engine.session)
+        ap_rules.load_game_settings(new_engine.session)
+        new_engine.max_rounds = ap_rules.max_rounds(new_engine.current_round)
         app.state.engine = new_engine
         return {"ok": True, "msg": f"已载入「{new_engine.save_name}」，从第 {new_engine.current_round} 回合继续",
                 "save": new_engine.save_info(), "state": new_engine.state_summary()}
@@ -343,6 +345,83 @@ def register_routes(app: FastAPI) -> None:
             pass
         await bus.publish({"type": "ap_rules", "rules": new})
         return {"ok": True, "rules": new, "msg": "已恢复默认行动点规则"}
+
+    # ---------- 本局游戏设置（总回合数 / 胜负条件）----------
+    @app.get("/api/game_config")
+    async def get_game_config():
+        """读取本局游戏设置：总回合数、两种胜利条件的开关状态。"""
+        return {
+            "max_rounds": ap_rules.max_rounds(eng().current_round),
+            "win_conditions": {
+                "last_alive": True,   # 回合结束前成为最后一个活着的人 → 立即胜利
+                "wealth": True,       # 全部回合数结束时金币最多 → 胜利
+            },
+            "bounds": {"max_rounds": [1, 500]},
+        }
+
+    @app.post("/api/game_config")
+    async def update_game_config(request: Request):
+        """保存总回合数等本局设置：校验 → 持久化 → 立即对引擎生效。"""
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        patch = data.get("config", data) if isinstance(data, dict) else {}
+        s = SessionLocal()
+        try:
+            try:
+                new = ap_rules.apply_game_settings(s, patch)
+            except ValueError as ex:
+                raise HTTPException(400, str(ex))
+        finally:
+            s.close()
+        e = eng()
+        e.max_rounds = ap_rules.max_rounds(e.current_round)
+        # 提高总回合数后，若此前已判定结束，则解除结束状态（允许继续玩）
+        if e.game_over and e.current_round < e.max_rounds:
+            e.game_over = False
+            e.winner = None
+            e.win_reason = ""
+        try:
+            e._archive_now(e.current_round)   # noqa: SLF001
+        except Exception:
+            pass
+        await bus.publish({"type": "round", **e.state_summary()})
+        return {"ok": True, "config": new,
+                "msg": f"总回合数已设为 {new['max_rounds']}"}
+
+    # ---------- 对局日志导出（供后续做成视频）----------
+    @app.get("/api/saves/{save_id}/export_log")
+    async def export_save_log(save_id: str, download: bool = False):
+        """(重新)导出一局的结构化日志：<id>.log.json + <id>.log.jsonl。
+
+        download=true 时直接返回文件下载，否则返回日志内容本身（便于前端预览）。
+        """
+        try:
+            from . import export_log
+            data = export_log.export_game_log(save_id)
+        except KeyError:
+            raise HTTPException(404, "存档不存在")
+        except FileNotFoundError:
+            raise HTTPException(404, "存档文件缺失")
+        except Exception as ex:  # noqa: BLE001
+            raise HTTPException(500, f"导出失败：{ex}")
+        if download:
+            return FileResponse(data["files"]["json"],
+                               filename=f"{save_id}.log.json",
+                               media_type="application/json")
+        return data
+
+    @app.get("/api/saves/{save_id}/log")
+    async def get_save_log(save_id: str):
+        """读取已导出的日志 JSON（不重新生成）。不存在则返回 404 提示先导出。"""
+        import os
+        p = saves.save_path(save_id).replace(".db", ".log.json")
+        if not os.path.isfile(p):
+            raise HTTPException(404, "尚未导出日志，请先调用 /export_log")
+        from fastapi.responses import FileResponse
+        return FileResponse(p, media_type="application/json",
+                           filename=f"{save_id}.log.json")
 
     @app.get("/api/characters/{name}")
     async def get_character(name: str):

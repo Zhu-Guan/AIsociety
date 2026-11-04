@@ -237,6 +237,24 @@ class MockLLM:
                 spent += c
         return Decision(text=rng.choice(_LINES), actions=pruned)
 
+    async def evaluate(self, character: Character, world_context: str) -> str:
+        """离线占位评价：基于终态摘要拼一段固定式复盘（不调用任何外部 API）。"""
+        await asyncio.sleep(0)
+        rng = _MOCK_RNG
+        # 从摘要里粗略抓出自己的金币与名次，做一点点随机化文案
+        lines = [
+            f"本局我{character.name}走的是{rng.choice(['稳健发育', '以战养战', '左右逢源', '孤狼生存'])}路线。",
+            f"终局我持有 {character.gold} 金币、生命 {character.hp}。",
+            rng.choice(["有几个对手的结盟提议其实是在套我底牌，我后来才看清。",
+                        "中间有次差点在决斗里翻车，靠背包里那把武器翻盘了。",
+                        "我故意发了几条迷惑性的悄悄话，把风头引到了别人身上。",
+                        "早该多囤点食物，后期几回合一度被饥饿拖垮。"]),
+            rng.choice(["如果重来，我会更早锁死一个靠谱盟友。",
+                        "下次我会在金币和武力之间找更好的平衡。",
+                        "这一局的胜负，更多看谁活到了最后。"]),
+        ]
+        return "\n".join(lines)
+
 
 class OpenAICompatClient:
     """OpenAI 兼容接口（GPT / DeepSeek / Kimi / Qwen / Gemini 等通用）。"""
@@ -356,6 +374,49 @@ class OpenAICompatClient:
                   f"，已降级 Mock：{brief}", flush=True)
             mock = MockLLM()
             return await mock.decide(character, observation, tools)
+
+    async def evaluate(self, character: Character, world_context: str) -> str:
+        """游戏结束后的复盘：让该角色用自然语言评价自己与（部分）对手。
+
+        不强制评价所有人，也不必客套——按它自己的视角写即可（含对他人的真实看法、
+        对自己决策的反思、对胜负的理解）。返回纯文本内容。
+        """
+        system = (
+            f"你是虚拟世界中的 AI 角色 {character.name}（{character.camp} 阵营，模型 {character.model}）。"
+            f"现在本局已经结束，下面是这一局的终态摘要（仅客观事实，不含你的看法）：\n\n"
+            f"{world_context}\n\n"
+            f"请用第一人称写一段「终局复盘」，包含：① 你这局的总体策略与自我定位；"
+            f"② 你对自己关键决策（结盟/背叛/囤积/出手时机等）的评价；"
+            f"③ 你对若干名对手（不必是全部）的真实看法——可以坦诚、可以带情绪，不必客套；"
+            f"④ 如果重来你会怎么调整。200~400 字，直接写正文，不要使用任何工具、不要输出 JSON。"
+        )
+        user = "请开始你的终局复盘。"
+        t0 = time.time()
+        try:
+            resp = await self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                temperature=0.95,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            latency = round(time.time() - t0, 2)
+            note_runtime(character.name, mode="live", reason="evaluate", error=None,
+                         model=self.model, base_url=self.base_url,
+                         calls=1, fallbacks=0, latency=latency, actions=0)
+            RECENT_CALLS.append({"ts": time.time(), "name": character.name, "ok": True,
+                                 "model": self.model, "latency": latency, "actions": 0,
+                                 "error": None, "eval": True})
+            return text
+        except Exception as ex:
+            brief = f"{type(ex).__name__}: {ex}"
+            brief = brief[:300]
+            log.warning("[LLM] %s 评价调用失败（%s @ %s）：%s，已降级占位",
+                       character.name, self.model, self.base_url, brief)
+            note_runtime(character.name, mode="mock", reason="eval_failed", error=brief,
+                         model=self.model, base_url=self.base_url,
+                         calls=0, fallbacks=1, latency=round(time.time() - t0, 2))
+            return f"（评价生成失败：{brief}）"
 
 
 class LLMFactory:

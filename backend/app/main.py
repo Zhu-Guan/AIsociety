@@ -33,8 +33,9 @@ async def lifespan(app: FastAPI):
             log.warning("[saves] 恢复存档失败 %s：%s", sid, ex)
 
     session = SessionLocal()
-    # 恢复上次调好的行动点规则（规则随存档存在活跃库 KV 里，必须在存档复制回来之后读）
+    # 恢复上次调好的行动点规则与游戏设置（均随存档存在活跃库 KV 里，必须在存档复制回来之后读）
     ap_rules.load_rules(session)
+    ap_rules.load_game_settings(session)
     factory = LLMFactory()
     agent = Agent(factory)
     engine = make_engine(session, agent)

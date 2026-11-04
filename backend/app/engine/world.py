@@ -27,7 +27,7 @@ from ..config import (
     WEAPON_MENU, is_force_mock, make_roster,
 )
 from ..db import (
-    Alliance, Base, Character, Event, Message, Round, engine as db_engine, init_db,
+    Alliance, Base, Character, Event, Evaluation, Message, Round, engine as db_engine, init_db,
     load_jobs, load_menu, load_medicine, load_roster, load_weapons,
     save_roster,
 )
@@ -73,6 +73,11 @@ class WorldEngine:
         # —— 本局存档 ——
         self.save_id = ""           # 当前局的 id（对应 data/saves/<id>.db）
         self.save_name = ""         # 当前局名称（用户填的剧名）
+        # —— 胜负状态 ——
+        self.game_over = False      # 本局是否已分出胜负
+        self.winner = None          # 获胜者 {name, camp, gold} 或 None
+        self.win_reason = ""        # "last_alive" 最后存活 / "wealth" 回合结束金币最多 / "" 未结束
+        self.max_rounds = ap_rules.max_rounds(0)   # 本局总回合数（每回合重读，支持运行中改设置）
 
     # ---------- 本局存档 ----------
     def bind_save(self, meta: dict) -> None:
@@ -156,10 +161,16 @@ class WorldEngine:
         self.running = False
         self.market_status = None
         self.job_report = []
+        # 胜负状态归零：新一局重新判定
+        self.game_over = False
+        self.winner = None
+        self.win_reason = ""
+        self.max_rounds = ap_rules.max_rounds(0)
         self.initialize(roster=saved_roster or None)
-        # 清表把整张 KV 也清了；AP 规则属于全局调参，和 Key / 阵容一样要保留，
-        # 不能让用户每重置一次就重填一遍消耗表。
+        # 清表把整张 KV 也清了；AP 规则与游戏设置（总回合数等）属于全局调参，和 Key / 阵容一样要保留，
+        # 不能让用户每重置一次就重填一遍。
         ap_rules.keep_rules(self.session)
+        ap_rules.keep_game_settings(self.session)
         if saved_roster:
             save_roster(self.session, saved_roster)
         if keep:
@@ -395,12 +406,20 @@ class WorldEngine:
         # 5) 快照
         self._snapshot(r)
         self.session.commit()
+
+        # 5.2) 胜负判定：① 回合结束前只剩最后一名存活者 → 立刻结束；② 到达总回合数 → 按金币最多判定
+        self._check_game_over(r)
+
         self.frames.append({"phase": "round_end", "round": r, "text": f"第 {r} 回合结束",
                            "state": self.state_summary()})
 
         # 5.5) 自动归档本局：整库落盘到 data/saves/<id>.db。
         #      每回合都做，因此「玩到一半关掉」最多只丢最后一次点击，下次可原样继续。
         self._archive_now(r)
+
+        # 5.6) 终局收尾：分出生死即让各 AI 复盘评价，并导出可做成视频的对局日志
+        if self.game_over:
+            await self._finish_game(r)
 
         # 6) 推送：逐过程模式下只放出第 0 帧，等待 step_next；否则整轮一次性放出
         if self.step_mode:
@@ -484,11 +503,12 @@ class WorldEngine:
         if T_ATTACK in names:
             to = arg_of(T_ATTACK).get("to", "")
             p = self._target_pos(to)
-            return (f"⚔ 攻击 {to}", *(p if p else self._lm("arena")))
+            # 没有战场：攻击就地发生，目标位置未知时原地不动
+            return (f"⚔ 攻击 {to}", *(p if p else (None, None)))
         if T_DUEL in names:
             to = arg_of(T_DUEL).get("to", "")
             p = self._target_pos(to)
-            return (f"🗡 决斗 {to}", *(p if p else self._lm("arena")))
+            return (f"🗡 决斗 {to}", *(p if p else (None, None)))
         if T_FORAGE in names:
             return ("🌲 采集野菜", *self._lm("forest"))
         if T_START_JOB in names:
@@ -496,7 +516,7 @@ class WorldEngine:
         if T_BUY_MEDICINE in names:
             return ("🏥 医院求药", *self._lm("hospital"))
         if T_BUY_WEAPON in names:
-            return ("🗡 武器库竞购", *self._lm("town"))
+            return ("🗡 武器库竞购", *self._lm("weapon"))
         if T_BUY_FOOD in names:
             return ("🍽 餐厅竞购", *self._lm("restaurant"))
         if T_USE_MEDICINE in names:
@@ -570,6 +590,84 @@ class WorldEngine:
         self.session.add(Round(round_no=r, alive_count=alive_count,
                                snapshot=snap, ended_at=utcnow()))
 
+    # ---------- 胜负判定 ----------
+    def _check_game_over(self, r: int) -> None:
+        """两种独立胜利条件（都默认开启）：
+        ① 回合结束前只剩最后一名存活者 → 立即结束，该角色获胜；
+        ② 到达本局总回合数 → 按「金币最多」判定（存活者优先，都死了则在所有人里比）。
+        """
+        self.max_rounds = ap_rules.max_rounds(self.current_round)
+        chars = self.session.query(Character).all()
+        alive = [c for c in chars if c.alive]
+        if len(alive) <= 1:
+            self.game_over = True
+            w = alive[0] if alive else None
+            self.winner = {"name": w.name, "camp": w.camp, "gold": w.gold} if w else None
+            self.win_reason = "last_alive"
+        elif self.current_round >= self.max_rounds:
+            self.game_over = True
+            pool = alive or chars
+            w = max(pool, key=lambda c: (c.gold, c.hp, -c.id))
+            self.winner = {"name": w.name, "camp": w.camp, "gold": w.gold}
+            self.win_reason = "wealth"
+        else:
+            self.game_over = False
+            self.winner = None
+            self.win_reason = ""
+
+    async def _finish_game(self, r: int) -> None:
+        """终局收尾：停模拟 → AI 逐个复盘 → 归档(含评价) → 记录结果 → 导出对局日志。"""
+        self.running = False
+        # 先把各角色终局复盘写进（并 commit）主库，再归档，保证存档副本 / 导出日志都含评价
+        try:
+            await self._run_evaluations(r)
+        except Exception as ex:
+            log.warning("[engine] 终局评价失败：%s", ex)
+        self._archive_now(self.current_round)        # 终态 + 评价一起落盘
+        # 把胜负结果写进存档索引侧卡，回放/日志导出都能读到
+        try:
+            saves.set_result(self.save_id, self.winner, self.win_reason, self.current_round)
+        except Exception as ex:
+            log.warning("[engine] 记录胜负结果失败：%s", ex)
+        try:
+            from .. import export_log
+            export_log.export_game_log(self.save_id)
+        except Exception as ex:
+            log.warning("[export] 日志导出失败 %s：%s", self.save_id, ex)
+
+    async def _run_evaluations(self, r: int) -> None:
+        """游戏结束后，让每个角色用自然语言复盘自己与（部分）他人。不强制评价所有人。"""
+        chars = self.session.query(Character).all()
+        if not chars:
+            return
+        ctx = self._build_endgame_context(chars)
+        for c in chars:
+            try:
+                text = await self.agent.evaluate(c, ctx)
+            except Exception as ex:
+                text = f"（评价生成失败：{type(ex).__name__}）"
+            text = (text or "").strip()
+            self.session.add(Evaluation(round=r, name=c.name, camp=c.camp, content=text))
+            if text:
+                # 也写进消息流，使评价出现在对话/日志里（标记为系统消息便于前端与导出识别）
+                self.session.add(Message(round=r, from_name=c.name, to_name="all",
+                                         content="【终局评价】" + text,
+                                         is_private=False, is_system=True))
+        self.session.commit()
+
+    def _build_endgame_context(self, chars) -> str:
+        """喂给评价模型的精简世界终态摘要。"""
+        final = sorted(
+            [{"name": c.name, "camp": c.camp, "gold": c.gold, "hp": c.hp,
+              "status": c.status, "alive": c.alive, "death": c.death_cause or ""}
+             for c in chars],
+            key=lambda x: -x["gold"])
+        lines = [f"本局共 {self.current_round} 回合，总回合数上限 {self.max_rounds}。"]
+        for i, x in enumerate(final, 1):
+            st = "存活" if x["alive"] else f"已淘汰（{x['death']}）"
+            lines.append(f"{i}. {x['name']}（{x['camp']}）金币{x['gold']} 生命{x['hp']} {st}")
+        return "\n".join(lines)
+
     def _char_payload(self, c: Character, full: bool = False) -> dict:
         d = {"name": c.name, "camp": c.camp, "gold": c.gold,
              "food": c.food, "hp": c.hp, "status": c.status, "alive": c.alive,
@@ -599,6 +697,10 @@ class WorldEngine:
             "save": self.save_info(),
             "alive_count": sum(1 for c in chars if c.alive),
             "total_chars": len(chars),
+            "max_rounds": self.max_rounds,
+            "game_over": self.game_over,
+            "winner": self.winner,
+            "win_reason": self.win_reason,
             "max_food": MAX_FOOD, "max_hp": MAX_HP,
             "menu": load_menu(self.session),
             "medicine_menu": load_medicine(self.session),
@@ -612,6 +714,7 @@ class WorldEngine:
             "llm_mode": "live" if any_live_available(self.session) else "mock",
             "live_count": count_live(chars),
             "characters": characters, "messages": messages, "events": events,
+            "evaluations": self._evaluations_payload(),
         }
         await bus.publish(payload)
 
@@ -649,9 +752,9 @@ class WorldEngine:
     # ---------- 后台循环（实时流式模式）----------
     async def run_loop(self) -> None:
         self.running = True
-        while self.running and self.current_round < MAX_ROUNDS:
+        while self.running and self.current_round < self.max_rounds and not self.game_over:
             await self.step()
-            if not self.running:
+            if not self.running or self.game_over:
                 break
             await asyncio.sleep(TICK_INTERVAL)
         self.running = False
@@ -662,7 +765,10 @@ class WorldEngine:
             "round": self.current_round,
             "running": self.running,
             "save": self.save_info(),
-            "max_rounds": MAX_ROUNDS,
+            "max_rounds": self.max_rounds,
+            "game_over": self.game_over,
+            "winner": self.winner,
+            "win_reason": self.win_reason,
             "max_food": MAX_FOOD, "max_hp": MAX_HP,
             "menu": load_menu(self.session),
             "medicine_menu": load_medicine(self.session),
@@ -678,7 +784,18 @@ class WorldEngine:
             "alive_count": sum(1 for c in chars if c.alive),
             "total_chars": len(chars),
             "characters": [self._char_payload(c, full=True) for c in chars],
+            "evaluations": self._evaluations_payload(),
         }
+
+    def _evaluations_payload(self) -> list:
+        """终局 AI 评价（仅在分出胜负后才有内容），供前端胜利面板与日志展示。"""
+        if not self.game_over:
+            return []
+        try:
+            evs = self.session.query(Evaluation).order_by(Evaluation.id).all()
+            return [{"name": e.name, "camp": e.camp, "content": e.content} for e in evs]
+        except Exception:
+            return []
 
 
 def make_engine(session: Session, agent) -> WorldEngine:

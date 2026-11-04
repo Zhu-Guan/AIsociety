@@ -135,6 +135,31 @@
   .drawer-head .x:hover{border-color:var(--bad);color:var(--bad);}
   .drawer-body{overflow:auto;padding:12px 14px;}
   .dstats{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin:10px 0;}
+  /* ---- 胜利横幅 ---- */
+  .gameover{margin:10px 14px 0;}
+  .go-banner{display:flex;align-items:center;gap:14px;background:linear-gradient(135deg,#2a1d0a,#3a2a10);
+    border:1px solid #d29922;border-radius:12px;padding:14px 18px;}
+  .go-cup{font-size:40px;line-height:1;}
+  .go-main{flex:1;}
+  .go-title{font-size:12px;color:#d29922;letter-spacing:1px;}
+  .go-winner{font-size:22px;font-weight:800;color:#f0c674;margin:2px 0;}
+  .go-reason{font-size:12px;color:#c9b27a;}
+  .go-actions{flex:none;}
+  .go-actions button{background:#d29922;color:#1a1206;border:0;font-weight:700;}
+  .ev-title{font-size:13px;color:var(--text);margin:12px 0 6px;font-weight:700;}
+  .ev-list{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+  .ev-item{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 11px;}
+  .ev-head{font-size:12px;font-weight:700;margin-bottom:5px;display:flex;align-items:center;gap:6px;}
+  .ev-body{font-size:12px;line-height:1.5;color:#cdd6e0;white-space:pre-wrap;max-height:220px;overflow:auto;}
+  @media(max-width:1100px){ .ev-list{grid-template-columns:1fr;} }
+  /* ---- 本局设置弹窗 ---- */
+  .gc-row{display:flex;align-items:center;gap:10px;font-size:13px;margin:10px 0;}
+  .gc-row input{width:90px;}
+  .gc-conds{margin:8px 0 4px;display:flex;flex-direction:column;gap:6px;}
+  .gc-cond{font-size:12px;color:var(--muted);padding:7px 10px;border:1px solid var(--line);border-radius:8px;}
+  .gc-cond.on{color:var(--good);border-color:#2a4a30;background:#0f1c12;}
+  .gc-msg{font-size:12px;min-height:16px;margin-top:6px;}
+
   .dstat{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px;text-align:center;}
   .dstat .v{font-size:16px;font-weight:700;}
   .dstat .l{font-size:10px;color:var(--muted);margin-top:2px;}
@@ -338,6 +363,30 @@
   </div>
 </div>
 
+<div id="gameModal" class="modal">
+  <div class="modal-backdrop" onclick="closeGameConfig()"></div>
+  <div class="modal-card">
+    <div class="modal-head"><h3>🎯 本局设置（胜负条件）</h3><span class="x" onclick="closeGameConfig()">✕</span></div>
+    <div class="modal-body">
+      <p class="muted">本局是一局独立存档，所有过程和记录都会按回合自动归档，随时可回放或导出成视频。</p>
+      <label class="gc-row">本局总回合数
+        <input id="gc_max_rounds" type="number" min="1" max="500" step="1" value="30">
+      </label>
+      <div class="gc-conds">
+        <div class="gc-cond on">🏆 条件一：全部回合数结束时，<b>金币最多</b>者获胜</div>
+        <div class="gc-cond on">⚔ 条件二：回合结束前成为<b>最后一个活着的人</b>，立即获胜</div>
+      </div>
+      <div id="gcMsg" class="gc-msg"></div>
+    </div>
+    <div class="modal-foot">
+      <button onclick="exportLog()">📜 导出对局日志</button>
+      <span class="spacer"></span>
+      <button onclick="closeGameConfig()">取消</button>
+      <button class="primary" onclick="saveGameConfig()">💾 保存</button>
+    </div>
+  </div>
+</div>
+
 <div id="charModal" class="modal">
   <div class="modal-backdrop" onclick="closeCharEditor()"></div>
   <div class="modal-card">
@@ -387,7 +436,7 @@ const MAP_LANDMARKS = [
   {id:"forest", name:"森林", icon:"🌲", x:16, y:74},
   {id:"town", name:"城镇", icon:"🏘", x:84, y:74},
   {id:"hospital", name:"医院", icon:"🏥", x:84, y:20},
-  {id:"arena", name:"战场", icon:"⚔", x:50, y:90},
+  {id:"weapon", name:"武器库", icon:"🗡", x:50, y:90},
 ];
 const EV_COLORS = {淘汰:"#f85149", 结盟:"#3fb950", 背叛:"#d29922", 战争:"#f85149", 系统:"#8b97a6", 转折:"#4d6bfe", 竞价:"#58a6ff", 工作:"#d29922", 决斗:"#f778ba"};
 // 按 Unicode code point 取首个 emoji，避免 str[0] 取到 UTF-16 高代理项而渲染成乱码
@@ -402,7 +451,8 @@ const state = {
   roster:null, models:null,
   apCosts:null, mapOpen:true,
   weaponsMenu:[], weaponStock:2,
-  stepMode:false, frame:null, frameIndex:0, frameTotal:0
+  stepMode:false, frame:null, frameIndex:0, frameTotal:0,
+  game:{game_over:false, winner:null, win_reason:""}, evaluations:[]
 };
 let ws = null, wsClosed = false;
 let MAX_FOOD = 30;   // 满饱食度上限（由后端 /api/state 或 WS 推送同步）
@@ -442,6 +492,11 @@ function applyMeta(d){
   if (d.max_hp) state.maxHp = d.max_hp;
   if (d.total_chars !== undefined) state.totalChars = d.total_chars;
   else if (d.characters) state.totalChars = d.characters.length;
+  if (d.max_rounds !== undefined) state.game.max_rounds = d.max_rounds;
+  if (d.game_over !== undefined) state.game.game_over = d.game_over;
+  if (d.winner !== undefined) state.game.winner = d.winner;
+  if (d.win_reason !== undefined) state.game.win_reason = d.win_reason;
+  if (d.evaluations) state.evaluations = d.evaluations;
 }
 
 async function refresh(){
@@ -540,6 +595,8 @@ function connectWS(){
         state.running = d.running;
         applyMeta(d);
         state.summary = {round:d.round, alive_count:d.alive_count, running:d.running,
+                         max_rounds: d.max_rounds, game_over: d.game_over,
+                         winner: d.winner, win_reason: d.win_reason,
                          save: d.save || (state.summary && state.summary.save) || null,
                          characters:d.characters};
         (d.messages||[]).forEach(m => state.messages.push(m));
@@ -732,7 +789,7 @@ function headerHTML(){
   return `<a href="/" title="返回首页（选择游玩 / 回放）" style="text-decoration:none"><button>🏠 首页</button></a>
     <h1>🜂 AI 虚拟社会模拟</h1>
     <span class="pill" title="本局名称（每回合自动归档到本地存档，重置不会删除历史）">本局 <b>${esc(sv.name || "未命名局")}</b></span>
-    <span class="pill">回合 <b>${s ? s.round : "-"}</b></span>
+    <span class="pill">回合 <b>${s ? s.round : "-"}</b>/${s ? s.max_rounds : "-"}</span>
     <span class="pill">存活 <b>${s ? s.alive_count : "-"}</b>/${state.totalChars}</span>
     <span class="pill">状态 <b style="color:${state.running ? "var(--good)" : "var(--muted)"}">${state.running ? "运行中" : "已暂停"}</b></span>
     <span class="pill" title="配了 API Key 的角色由真实模型自主决策；没配的自动走 Mock。点开可看每个角色实际状态">
@@ -743,6 +800,7 @@ function headerHTML(){
       <button onclick="ctrl('step')">⏭ 单步</button>
       <button class="danger" onclick="ctrl('reset')">⟲ 重置</button>
       <button onclick="openConfig()">⚙ 模型配置</button>
+      <button onclick="openGameConfig()">🎯 本局设置</button>
     </div>`;
 }
 
@@ -1147,6 +1205,47 @@ async function openApRules(){
   } catch(e){ alert("读取行动点规则失败：" + e.message); }
 }
 function closeApRules(){ document.getElementById("apModal").classList.remove("open"); }
+
+// ---------- 本局设置（胜负条件 / 总回合数 / 导出日志）----------
+async function openGameConfig(){
+  const gc = document.getElementById("gc_max_rounds");
+  const cfg = state.gameConfig || (await fetchJSON("/api/game_config").catch(()=>({})));
+  if (cfg && cfg.max_rounds) gc.value = cfg.max_rounds;
+  else if (state.summary && state.summary.max_rounds) gc.value = state.summary.max_rounds;
+  document.getElementById("gcMsg").textContent = "";
+  document.getElementById("gameModal").classList.add("open");
+}
+function closeGameConfig(){ document.getElementById("gameModal").classList.remove("open"); }
+async function saveGameConfig(){
+  const v = Math.max(1, Math.min(500, parseInt(document.getElementById("gc_max_rounds").value, 10) || 30));
+  const msg = document.getElementById("gcMsg");
+  try {
+    const r = await fetchJSON("/api/game_config", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({config:{max_rounds:v}})});
+    state.gameConfig = r.config;
+    msg.textContent = "✅ " + (r.msg || "已保存");
+    msg.style.color = "var(--good)";
+    if (state.summary){ state.summary.max_rounds = v; render(); }
+    setTimeout(closeGameConfig, 700);
+  } catch(e){ msg.textContent = "保存失败：" + e.message; msg.style.color = "var(--bad)"; }
+}
+async function exportLog(){
+  try {
+    const save = (state.summary && state.summary.save) || {};
+    const id = save.id;
+    if (!id){ alert("当前没有可导出的存档"); return; }
+    const data = await fetchJSON(`/api/saves/${encodeURIComponent(id)}/export_log`);
+    // 同时下载 jsonl 与 json，方便后续做成视频
+    const a = document.createElement("a");
+    a.href = `/api/saves/${encodeURIComponent(id)}/export_log?download=1`;
+    a.download = `${id}.log.json`;
+    a.click();
+    const msg = document.getElementById("gcMsg");
+    msg.textContent = `✅ 已导出 ${data.total_messages} 条消息 / ${data.total_events} 个事件 / ${data.evaluations.length} 份评价`;
+    msg.style.color = "var(--good)";
+  } catch(e){ alert("导出失败：" + e.message); }
+}
 function renderApRules(){
   const body = document.getElementById("apBody");
   if (!body || !apDraft) return;
@@ -1350,6 +1449,35 @@ function drawerDetailHTML(){
     </div>`;
 }
 
+function gameOverHTML(){
+  const g = state.game;
+  if (!g || !g.game_over) return "";
+  const w = g.winner || {};
+  const reason = g.win_reason === "last_alive"
+    ? "回合结束前成为最后一个活着的人"
+    : (g.win_reason === "wealth" ? "全部回合数结束时金币最多" : "本局已结束");
+  const camp = w.camp || "";
+  const evals = (state.evaluations || []).map(e => `
+    <div class="ev-item">
+      <div class="ev-head"><span class="badge" style="background:${CAMP_COLORS[e.camp]||"#888"}">${CAMP_EMOJI[e.camp]||esc(e.camp)}</span> ${esc(e.name)} 的复盘</div>
+      <div class="ev-body">${esc(e.content || "（未留下评价）")}</div>
+    </div>`).join("");
+  return `<div class="gameover">
+    <div class="go-banner">
+      <div class="go-cup">🏆</div>
+      <div class="go-main">
+        <div class="go-title">本局结束 · 获胜者</div>
+        <div class="go-winner">${w.name ? esc(w.name) : "无人存活"}${camp ? ` <span class="badge" style="background:${CAMP_COLORS[camp]||"#888"}">${CAMP_EMOJI[camp]||esc(camp)} ${esc(camp)}</span>` : ""}${w.gold!==undefined?` · 💰 ${w.gold} 金币`:""}</div>
+        <div class="go-reason">胜因：${esc(reason)}</div>
+      </div>
+      <div class="go-actions">
+        <button onclick="exportLog()">📜 导出对局日志</button>
+      </div>
+    </div>
+    ${evals ? `<div class="ev-title">🎙 终局 AI 评价（各角色对自己与他人的复盘）</div><div class="ev-list">${evals}</div>` : ""}
+  </div>`;
+}
+
 function render(){
   const root = document.getElementById("root");
   // 重渲染前保存各栏滚动位置（刷新后不再被顶回顶端）
@@ -1359,6 +1487,7 @@ function render(){
   const midScroll = mbSaved ? mbSaved.scrollTop : 0;
 
   root.innerHTML = `<header>${headerHTML()}</header>
+    ${gameOverHTML()}
     <div class="layout">
       <div class="col">${charactersHTML()}</div>
       <div class="col">
@@ -1656,6 +1785,10 @@ window.clearCharApi = clearCharApi;
 window.openConfig = openConfig;
 window.closeConfig = closeConfig;
 window.saveConfig = saveConfig;
+window.openGameConfig = openGameConfig;
+window.closeGameConfig = closeGameConfig;
+window.saveGameConfig = saveGameConfig;
+window.exportLog = exportLog;
 window.openCharEditor = openCharEditor;
 window.closeCharEditor = closeCharEditor;
 window.saveChar = saveChar;

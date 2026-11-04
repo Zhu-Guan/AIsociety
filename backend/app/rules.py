@@ -19,7 +19,7 @@ import copy
 from typing import Dict
 
 from . import db
-from .config import AP_PER_TURN, DUEL_AP_COST, JOB_AP_PER_DAY
+from .config import AP_PER_TURN, DUEL_AP_COST, JOB_AP_PER_DAY, MAX_ROUNDS
 
 # 工具名 -> 默认 AP 消耗。用字符串字面量而非 import agents.tools 的常量，
 # 避免 tools.py -> rules.py -> tools.py 的循环导入。
@@ -191,3 +191,84 @@ def _sync_characters(session) -> None:
 # 兼容旧代码：tools.py 里曾有 ACTION_AP_COST 常量，现有模块仍可 import 它作为「默认表」。
 # 但真正扣点一律走 ap_cost()，不要直接读这个 dict（它不会随用户修改变化）。
 ACTION_AP_COST = DEFAULT_COSTS
+
+
+# =============================================================================
+# 本局游戏设置（胜负相关）：与行动点规则分开存，KV key = rules:game
+#   - max_rounds：本局总回合数（达到后按「金币最多」判定胜负）
+#   - 两种胜利条件都默认开启：① 回合结束金币最多；② 回合结束前成为最后一个活着的人
+# =============================================================================
+GAME_SETTINGS_KEY = "rules:game"
+DEFAULT_MAX_ROUNDS = MAX_ROUNDS          # 来自 config（默认 30，可由环境变量 WORLD_MAX_ROUNDS 覆盖）
+_MAX_ROUNDS_MIN, _MAX_ROUNDS_MAX = 1, 500
+
+_GAME: dict = {"max_rounds": int(DEFAULT_MAX_ROUNDS)}
+
+
+def get_game_settings() -> dict:
+    return dict(_GAME)
+
+
+def max_rounds(current_round: int = 0) -> int:
+    """本局总回合数。
+
+    - 用户显式设过 → 直接用（但若存档进度已超过该上限——老存档从未存过此设置——
+      则放宽到 current_round+1，避免「一载入就判定结束」）。
+    - 没设过（老存档/全新局）→ 默认 DEFAULT_MAX_ROUNDS，但至少为 current_round+1。
+    """
+    stored = _GAME.get("max_rounds")
+    cur = int(current_round)
+    if not stored:
+        return max(int(DEFAULT_MAX_ROUNDS), cur + 1)
+    stored = int(stored)
+    if cur > stored:
+        # 存档进度已超过配置上限（老存档/手动调小上限后又载入旧进度），
+        # 放宽到 cur+1，避免「一载入就判定结束」；正常推进到此分支不会被触发。
+        return max(stored, cur + 1)
+    return stored
+
+
+def apply_game_settings(session, patch: dict) -> dict:
+    """保存本局游戏设置（目前仅 max_rounds）。校验 → 持久化 → 更新进程内。"""
+    if not isinstance(patch, dict):
+        raise ValueError("游戏设置格式无效")
+    out = dict(_GAME)
+    if "max_rounds" in patch:
+        v = patch["max_rounds"]
+        if isinstance(v, bool):
+            raise ValueError("总回合数必须是整数")
+        if isinstance(v, int):
+            n = v
+        elif isinstance(v, str) and v.strip().lstrip("-").isdigit():
+            n = int(v.strip())
+        else:
+            raise ValueError(f"总回合数必须是 {_MAX_ROUNDS_MIN}~{_MAX_ROUNDS_MAX} 的整数")
+        if n < _MAX_ROUNDS_MIN or n > _MAX_ROUNDS_MAX:
+            raise ValueError(f"总回合数必须在 {_MAX_ROUNDS_MIN}~{_MAX_ROUNDS_MAX} 之间")
+        out["max_rounds"] = n
+    db.save_game_settings(session, out)
+    _GAME.clear()
+    _GAME.update(out)
+    return dict(_GAME)
+
+
+def reset_game_settings(session) -> dict:
+    return apply_game_settings(session, {"max_rounds": DEFAULT_MAX_ROUNDS})
+
+
+def load_game_settings(session) -> dict:
+    """从 KV 载入本局游戏设置。启动时/载入存档后调用。"""
+    raw = db.load_game_settings(session)
+    if raw and isinstance(raw, dict) and raw.get("max_rounds"):
+        try:
+            n = int(raw["max_rounds"])
+            if _MAX_ROUNDS_MIN <= n <= _MAX_ROUNDS_MAX:
+                _GAME["max_rounds"] = n
+        except (TypeError, ValueError):
+            pass
+    return dict(_GAME)
+
+
+def keep_game_settings(session) -> None:
+    """重置世界会清空 KV；把当前设置原样写回，避免用户调好的参数丢失。"""
+    db.save_game_settings(session, _GAME)

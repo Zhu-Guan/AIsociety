@@ -37,7 +37,7 @@ DB_URL = os.environ.get("WORLD_DB_URL", f"sqlite:///{os.path.join(DATA_DIR, 'wor
 
 # ---- 仿真参数 ----
 SEED = int(os.environ.get("WORLD_SEED", "42"))
-MAX_ROUNDS = int(os.environ.get("WORLD_MAX_ROUNDS", "200"))
+MAX_ROUNDS = int(os.environ.get("WORLD_MAX_ROUNDS", "30"))   # 默认本局总回合数（可在界面设置；胜负有两种判定）
 TICK_INTERVAL = float(os.environ.get("WORLD_TICK", "2.0"))  # 实时模式每轮间隔(秒)
 FOOD_PER_ROUND = 1
 HP_LOSS_NO_FOOD = 10
@@ -118,6 +118,8 @@ JOBS = [
 JOB_AP_PER_DAY = 2   # 工作期间每天(每回合)自动消耗的行动点
 
 # ---- 世界地图（小地图坐标，单位 0~100）----
+# 注意：没有「战场」——决斗与攻击随时随地都能发生（抢购限量品、被偷袭、工作中被卷入等），
+# 角色不会因此被传送到某个固定地点；决斗时双方停留在各自当前位置。
 MAP_SIZE = 100
 MAP_LANDMARKS = [
     {"id": "camp",       "name": "中央营地", "icon": "🏕", "x": 50, "y": 50},
@@ -125,7 +127,7 @@ MAP_LANDMARKS = [
     {"id": "forest",     "name": "森林",     "icon": "🌲", "x": 16, "y": 74},
     {"id": "town",       "name": "城镇",     "icon": "🏘", "x": 84, "y": 74},
     {"id": "hospital",   "name": "医院",     "icon": "🏥", "x": 84, "y": 20},
-    {"id": "arena",      "name": "战场",     "icon": "⚔", "x": 50, "y": 90},
+    {"id": "weapon",     "name": "武器库",   "icon": "🗡", "x": 50, "y": 90},
 ]
 
 # ---- 决策模式 ----

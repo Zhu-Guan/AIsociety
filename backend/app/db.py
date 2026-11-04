@@ -130,6 +130,18 @@ class Round(Base):
     snapshot: Mapped[list] = mapped_column(JSON, default=list)  # 财富榜快照
 
 
+class Evaluation(Base):
+    """终局 AI 评价：游戏结束后每个角色写一段对自己与他人的复盘（不强制评价所有人）。"""
+    __tablename__ = "evaluations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    round: Mapped[int] = mapped_column(Integer, default=0, index=True)  # 记录写入时的回合
+    name: Mapped[str] = mapped_column(String(40), index=True)
+    camp: Mapped[str] = mapped_column(String(20), default="")
+    content: Mapped[str] = mapped_column(Text, default="")      # 评价正文（自然语言）
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class KV(Base):
     """通用键值存储：用于保存可被前端实时修改的世界参数（如餐厅定价）。"""
     __tablename__ = "kv"
@@ -236,6 +248,27 @@ def load_ap_rules(session) -> dict | None:
 def save_ap_rules(session, rules: dict) -> None:
     session.merge(KV(key=AP_RULES_KEY,
                      value=json.dumps(rules, ensure_ascii=False)))
+    session.commit()
+
+
+# ---------- 本局游戏设置（胜负相关：总回合数等）----------
+GAME_SETTINGS_KEY = "rules:game"
+
+
+def load_game_settings(session) -> dict | None:
+    row = session.get(KV, GAME_SETTINGS_KEY)
+    if row is not None and row.value:
+        try:
+            data = json.loads(row.value)
+            return data if isinstance(data, dict) else None
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
+def save_game_settings(session, settings: dict) -> None:
+    session.merge(KV(key=GAME_SETTINGS_KEY,
+                     value=json.dumps(settings, ensure_ascii=False)))
     session.commit()
 
 
