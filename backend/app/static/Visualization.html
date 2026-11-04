@@ -1,0 +1,196 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Society 2D</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #101827;
+    color: #f8fafc;
+    font-family: Arial, sans-serif;
+  }
+  header {
+    padding: 16px 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  h2 { margin: 0; }
+  button {
+    background: #2563eb;
+    border: 0;
+    color: white;
+    padding: 10px 18px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .stage {
+    width: min(96vw, 1280px);
+    margin: auto;
+  }
+  canvas {
+    width: 100%;
+    border-radius: 14px;
+    background: #244b38;
+    display: block;
+  }
+  p { color: #94a3b8; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h2>🌍 AI Society — 2D World</h2>
+  <button id="toggle">暂停动画</button>
+</header>
+
+<div class="stage">
+  <canvas id="game" width="1280" height="720"></canvas>
+</div>
+<p>16 AI Agents · Visualization Prototype</p>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+
+const buildings = [
+  {name:"🍜 餐厅",x:160,y:150,color:"#d97706"},
+  {name:"🏥 医院",x:1090,y:150,color:"#dc2626"},
+  {name:"🌲 森林",x:160,y:550,color:"#15803d"},
+  {name:"⚒️ 工作坊",x:1090,y:550,color:"#64748b"},
+  {name:"⚔️ 武器库",x:640,y:110,color:"#7c3aed"},
+  {name:"🏛️ 广场",x:640,y:365,color:"#475569"}
+];
+
+const camps = [
+  ["GPT",3,"#10b981"],
+  ["DeepSeek",3,"#3b82f6"],
+  ["Kimi",3,"#f97316"],
+  ["Qwen",3,"#a855f7"],
+  ["Claude",2,"#ef4444"],
+  ["Gemini",2,"#06b6d4"]
+];
+
+let agents = [];
+let id = 0;
+for (const [camp,count,color] of camps) {
+  for (let i=1;i<=count;i++) {
+    const angle = id * Math.PI * 2 / 16;
+    const x = 640 + Math.cos(angle)*175;
+    const y = 365 + Math.sin(angle)*175;
+    agents.push({
+      name:camp+"-"+String(i).padStart(2,"0"),
+      x,y,
+      tx:x,ty:y,
+      color,
+      speed:1.1 + (id%4)*0.2
+    });
+    id++;
+  }
+}
+
+let running = true;
+document.getElementById("toggle").onclick = () => {
+  running = !running;
+  document.getElementById("toggle").textContent =
+    running ? "暂停动画" : "继续动画";
+};
+
+function drawBuilding(b) {
+  ctx.fillStyle = "#0003";
+  ctx.fillRect(b.x-65,b.y-38+8,130,76);
+  ctx.fillStyle = b.color;
+  ctx.fillRect(b.x-65,b.y-38,130,76);
+  ctx.strokeStyle = "#ffffff55";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(b.x-65,b.y-38,130,76);
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 19px Arial";
+  ctx.textAlign = "center";
+  ctx.fillText(b.name,b.x,b.y+6);
+}
+
+function drawAgent(a) {
+  ctx.beginPath();
+  ctx.arc(a.x,a.y,13,0,Math.PI*2);
+  ctx.fillStyle = a.color;
+  ctx.fill();
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = "#fff";
+  ctx.font = "12px Arial";
+  ctx.textAlign = "center";
+  ctx.fillText(a.name,a.x,a.y-21);
+}
+
+function drawWorld() {
+  ctx.fillStyle = "#244b38";
+  ctx.fillRect(0,0,W,H);
+
+  // 地面网格
+  ctx.strokeStyle = "#ffffff0b";
+  ctx.lineWidth = 1;
+  for(let x=0;x<W;x+=40) {
+    ctx.beginPath();
+    ctx.moveTo(x,0);
+    ctx.lineTo(x,H);
+    ctx.stroke();
+  }
+  for(let y=0;y<H;y+=40) {
+    ctx.beginPath();
+    ctx.moveTo(0,y);
+    ctx.lineTo(W,y);
+    ctx.stroke();
+  }
+
+  // 道路
+  ctx.strokeStyle = "#b9a17a";
+  ctx.lineWidth = 65;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(160,365);
+  ctx.lineTo(1090,365);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(640,110);
+  ctx.lineTo(640,550);
+  ctx.stroke();
+
+  buildings.forEach(drawBuilding);
+}
+
+function updateAgents() {
+  for(const a of agents) {
+    const dx = a.tx-a.x;
+    const dy = a.ty-a.y;
+    const dist = Math.hypot(dx,dy);
+
+    if(dist < 3) {
+      const b = buildings[Math.floor(Math.random()*buildings.length)];
+      a.tx = b.x + (Math.random()-.5)*110;
+      a.ty = b.y + 55 + Math.random()*25;
+    } else {
+      const step = Math.min(a.speed,dist);
+      a.x += dx/dist*step;
+      a.y += dy/dist*step;
+    }
+  }
+}
+
+function loop() {
+  drawWorld();
+  if(running) updateAgents();
+  agents.forEach(drawAgent);
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
