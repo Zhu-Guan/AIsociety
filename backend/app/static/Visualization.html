@@ -169,10 +169,10 @@ function eventActors(e) {
   const combined = String(e.title||"")+" "+String(e.detail||"");
   return agents.filter(a=>combined.includes(a.name)).slice(0,3);
 }
-function playEvent(e) {
+function playEvent(e, updateLabel=true) {
   const type=String(e.type||""), title=String(e.title||type);
   const actors=eventActors(e);
-  el("eventLabel").textContent="第 "+replay.rounds[roundIndex].round+" 回合 · "+title;
+  if(updateLabel) el("eventLabel").textContent="第 "+replay.rounds[roundIndex].round+" 回合 · "+title;
   const spot=Object.keys(spots).find(k=>(type+" "+title).includes(k));
   const b=buildings[spots[spot] ?? 5];
   actors.filter(a=>a.alive).forEach((a,i)=>spreadDestination(a,b,i,actors.length));
@@ -188,37 +188,49 @@ function applySnapshot(rd) {
     a.alive = !(item.alive===false || (item.status && item.status!=="alive" && item.status!=="存活") || (typeof item.hp==="number" && item.hp<=0));
   }
 }
-function showRound(index) {
+function showRound(index, seek=false) {
   if(!replay) return;
+  const previous=roundIndex;
   roundIndex=Math.max(0,Math.min(index,replay.rounds.length-1));
   eventIndex=0;
-  occupied.clear();
-  // 跳转回合时，从第一回合依次应用快照，避免倒退后仍保持死亡状态。
-  agents.forEach(a=>{a.alive=true;});
-  for(let i=0;i<roundIndex;i++) applySnapshot(replay.rounds[i]);
-  // Jumping forward/backward should not leave survivors stacked at an old event site.
-  agents.forEach((a,i)=>{const p=spawnPoint(i,agents.length);a.x=a.tx=p.x;a.y=a.ty=p.y;});
   const rd=replay.rounds[roundIndex];
+  if(seek) {
+    // Seeking rebuilds approximate destinations from historical events.
+    // Ordinary playback never resets coordinates between rounds.
+    occupied.clear();
+    agents.forEach((a,i)=>{
+      const p=spawnPoint(i,agents.length);
+      a.x=a.tx=p.x; a.y=a.ty=p.y; a.alive=true;
+    });
+    for(let i=0;i<roundIndex;i++){
+      for(const e of replay.rounds[i].events||[]) playEvent(e,false);
+      applySnapshot(replay.rounds[i]);
+      agents.forEach(a=>{a.x=a.tx;a.y=a.ty;});
+    }
+  }
   el("roundLabel").textContent="回合 "+rd.round+" / "+replay.rounds[replay.rounds.length-1].round;
   el("eventLabel").textContent="第 "+rd.round+" 回合 · "+(rd.events?.length||0)+" 条事件";
-  if(!(rd.events||[]).length) applySnapshot(rd);
 }
 function tickReplay() {
   if(!running||!replay) return;
   const rd=replay.rounds[roundIndex];
-  if(eventIndex<(rd.events||[]).length) {
-    playEvent(rd.events[eventIndex++]);
-  } else {
+  // A round is a shared time slice: all agents' events can move concurrently.
+  const events=rd.events||[];
+  for(const e of events) playEvent(e,false);
+  eventIndex=events.length;
+  el("eventLabel").textContent="第 "+rd.round+" 回合 · "+events.length+" 条事件同步演出";
+  // Keep characters visible during the round; apply deaths at its end.
+  eventTimer=setTimeout(()=>{
+    if(!running)return;
     applySnapshot(rd);
-
-    if(roundIndex===replay.rounds.length-1) {
+    if(roundIndex===replay.rounds.length-1){
       running=false;el("toggle").textContent="▶ 重播";
       el("eventLabel").textContent="回放结束 · "+(replay.winner?.name||replay.winner||"请查看结果");
       return;
     }
     showRound(roundIndex+1);
-  }
-  eventTimer=setTimeout(tickReplay,Number(el("speed").value));
+    tickReplay();
+  },Number(el("speed").value));
 }
 function stopReplay() {running=false;clearTimeout(eventTimer);el("toggle").textContent="▶ 播放";}
 el("toggle").onclick=()=>{
@@ -227,8 +239,8 @@ el("toggle").onclick=()=>{
   if(roundIndex===replay.rounds.length-1 && eventIndex>=(replay.rounds[roundIndex].events||[]).length) showRound(0);
   running=true;el("toggle").textContent="⏸ 暂停";tickReplay();
 };
-el("prev").onclick=()=>{stopReplay();showRound(roundIndex-1);};
-el("next").onclick=()=>{stopReplay();showRound(roundIndex+1);};
+el("prev").onclick=()=>{stopReplay();showRound(roundIndex-1,true);};
+el("next").onclick=()=>{stopReplay();showRound(roundIndex+1,true);};
 el("loadReplay").onclick=async()=>{
   stopReplay();
   try {
@@ -245,7 +257,7 @@ el("loadReplay").onclick=async()=>{
     agents=names.map((c,i)=>{
       const {x,y}=spawnPoint(i,names.length);
       return {...(existing.get(c.name)||{}),x,y,tx:x,ty:y,name:c.name,camp:c.camp,
-        color:campColors[c.camp]||"#cbd5e1",alive:true,speed:2.8};
+        color:campColors[c.camp]||"#cbd5e1",alive:true,speed:7.5};
     });
     showRound(0);
     el("agentCount").textContent=agents.length+" AI Agents · Archive replay · Real events";
