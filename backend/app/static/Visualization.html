@@ -203,8 +203,9 @@ const api = async path => {
 };
 const byName = name => agents.find(a=>a.name===name);
 function spawnPoint(i,n) {
-  const cols=8, col=i%cols, row=Math.floor(i/cols);
-  return {x:165+col*135,y:80+row*560};
+  // Distribute everyone around the map perimeter, not in two crowded rows.
+  const angle=2*Math.PI*(i+.5)/Math.max(n,1);
+  return {x:640+Math.cos(angle)*475,y:365+Math.sin(angle)*245};
 }
 const occupied = new Map();
 let effects=[], frameTime=performance.now();
@@ -237,7 +238,7 @@ function spreadDestination(a, b, groupIndex=0, groupSize=1) {
   const slot=slots.get(a.name);
   // A stable multi-ring formation avoids piling up at the plaza entrance.
   const angle=(slot*2.399963229728653)+Math.PI/4;
-  const radius=65+35*Math.sqrt(slot);
+  const radius=100+46*Math.sqrt(slot);
   const x=b.x+Math.cos(angle)*radius;
   const y=b.y+Math.sin(angle)*radius;
   routeTo(a,x,y);
@@ -274,7 +275,7 @@ function playEvent(e, updateLabel=true) {
   const b=buildings[spots[spot] ?? (kind==="heal"?1:kind==="work"?3:kind==="forage"?2:kind==="buy"?0:5)];
   if(actors.length>=2 && ["attack","alliance","trade"].includes(kind)){
     const center={x:clamp((actors[0].x+actors[1].x)/2,150,1130),y:clamp((actors[0].y+actors[1].y)/2,110,620)};
-    actors.slice(0,2).forEach((a,i)=>routeTo(a,center.x+(i===0?-35:35),center.y));
+    actors.slice(0,2).forEach((a,i)=>routeTo(a,center.x+(i===0?-60:60),center.y));
     effect(kind,actors[0],actors[1],title);
   }else{
     actors.forEach((a,i)=>spreadDestination(a,b,i,actors.length));
@@ -289,7 +290,7 @@ function playMessage(m){
   const text=String(m.content||"").replace(/\s+/g," ").slice(0,38);
   if(to&&to.alive){
     const cx=clamp((from.x+to.x)/2,140,1140),cy=clamp((from.y+to.y)/2,100,620);
-    routeTo(from,cx-36,cy);routeTo(to,cx+36,cy);
+    routeTo(from,cx-60,cy);routeTo(to,cx+60,cy);
   }
   effect(privateMsg?"whisper":"speak",from,to&&to.alive?to:null,text,2300);
 }
@@ -345,17 +346,18 @@ function showRound(index, seek=false) {
   el("storyDetail").textContent="按重要程度依次讲述；其他角色不会抢走注意力。";
   el("storyCount").textContent="";
   if(seek) {
+    effects=[];
     // Seeking rebuilds approximate destinations from historical events.
     // Ordinary playback never resets coordinates between rounds.
     occupied.clear();
     agents.forEach((a,i)=>{
       const p=spawnPoint(i,agents.length);
-      a.x=a.tx=p.x; a.y=a.ty=p.y; a.alive=true;
+      a.x=a.tx=p.x; a.y=a.ty=p.y; a.route=[]; a.alive=true;
     });
     for(let i=0;i<roundIndex;i++){
       for(const e of replay.rounds[i].events||[]) playEvent(e,false);
       applySnapshot(replay.rounds[i]);
-      agents.forEach(a=>{a.x=a.tx;a.y=a.ty;});
+      agents.forEach(a=>{a.x=a.tx;a.y=a.ty;a.route=[];});
     }
   }
   el("roundLabel").textContent="回合 "+rd.round+" / "+replay.rounds[replay.rounds.length-1].round;
@@ -445,7 +447,7 @@ function drawAgent(a) {
   const living=agents.filter(v=>v.alive);
   const nearby=living.filter(v=>v!==a && Math.hypot(v.x-a.x,v.y-a.y)<68);
   const rank=nearby.filter(v=>v.name<a.name).length;
-  const labelY=a.y-21-rank*15;
+  const labelY=a.y-24-rank*18;
   if(!storyActive || focusNames.has(a.name))ctx.fillText(a.name,a.x,labelY);
   if(storyActive && focusNames.has(a.name)){
     ctx.strokeStyle="#f8fafc";ctx.lineWidth=2;
@@ -495,11 +497,27 @@ function updateAgents() {
   const now=performance.now(),dt=Math.min(50,now-frameTime);frameTime=now;
   for(const a of agents){
     if(!a.alive)continue;
-    if(!a.route?.length)continue;
-    const target=a.route[0],dx=target.x-a.x,dy=target.y-a.y,dist=Math.hypot(dx,dy);
-    if(dist<3){a.x=target.x;a.y=target.y;a.route.shift();continue;}
-    const step=Math.min(dist,(a.speed||3)*dt/16.67);
-    a.x+=dx/dist*step;a.y+=dy/dist*step;
+    if(a.route?.length){
+      const target=a.route[0],dx=target.x-a.x,dy=target.y-a.y,dist=Math.hypot(dx,dy);
+      if(dist<3){a.x=target.x;a.y=target.y;a.route.shift();}
+      else{
+        const step=Math.min(dist,(a.speed||3)*dt/16.67);
+        a.x+=dx/dist*step;a.y+=dy/dist*step;
+      }
+    }
+  }
+  // Gentle separation prevents multiple agents from occupying the same pixels.
+  // Focused pairs keep enough proximity for their interaction to remain legible.
+  const living=agents.filter(a=>a.alive);
+  for(let i=0;i<living.length;i++)for(let j=i+1;j<living.length;j++){
+    const a=living[i],b=living[j],dx=a.x-b.x,dy=a.y-b.y;
+    const d=Math.hypot(dx,dy),minDist=storyActive&&focusNames.has(a.name)&&focusNames.has(b.name)?48:54;
+    if(d>=minDist)continue;
+    const angle=d<.001?(i*2.4+j):Math.atan2(dy,dx);
+    const push=Math.min(2.5,(minDist-d)*.16);
+    const px=Math.cos(angle)*push,py=Math.sin(angle)*push;
+    a.x=clamp(a.x+px,20,W-20);a.y=clamp(a.y+py,20,H-20);
+    b.x=clamp(b.x-px,20,W-20);b.y=clamp(b.y-py,20,H-20);
   }
 }
 function loop() {
