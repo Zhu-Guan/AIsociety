@@ -26,6 +26,8 @@ python run.py
 - **⚔ 游玩** → 弹窗里可以「开始本剧」（给这一局起名字）或「调取本地存档继续玩」。
 - **🎬 回放** → 选任意一局本地存档，逐回合重看当时的对话、事件与财富榜。
 
+> 路由：`/` 首页（landing）、`/play` 仪表盘（指挥盘，胜负/本局设置/评价都在这）、`/replay` 回放播放器。
+
 存档就是一个独立的 SQLite 文件，放在 `backend/app/data/saves/<id>.db`：
 
 | 机制 | 说明 |
@@ -59,6 +61,17 @@ python run.py
 保存后**立即生效**：引擎按新值扣点、每回合按新值回满，同时下发给模型的工具描述与系统提示也会用新数字重新生成，不会出现「界面写 2 点、实际扣 4 点」的错位。规则存在数据库 KV 里，随每回合归档进存档，**重置世界不会清空**，载入旧存档时也会切回那一局当时的规则。点「↺ 填入默认值」可一键还原内置数值。
 
 > 注意：「回复正文（独白）」固定不消耗 AP，不参与编辑。
+
+### 🎯 胜负条件与本局设置在界面上配置
+
+仪表盘顶部「🎯 本局设置」按钮可配置：
+
+- **总回合数（max_rounds）**：本局跑到第几回合算结束。默认 30，可在 `config.py` 的 `MAX_ROUNDS` 设内置默认（也可用环境变量 `WORLD_MAX_ROUNDS` 覆盖），在界面上随时改、立即生效、载入旧存档会切回那一局当时的设置。
+- **两种胜利条件（默认同时开启）**：
+  1. **金币最多（wealth）**：全部回合数耗尽时，金币最多者获胜（存活者优先，都阵亡则在所有人里比）。
+  2. **最后存活（last_alive）**：回合还没结束、场上只剩最后一名存活者时，**立即**结束，该角色获胜。
+
+判定完全由 Python 自动完成，无需人工干预；分出胜负后模拟自动停止，并触发终局 AI 评价与日志导出（见下节）。
 
 ## 接入真实多阵营大模型
 
@@ -109,7 +122,7 @@ backend/
   app/
     config.py          # 世界参数 + 16 角色阵营名册（AP 常量为内置默认值）
     rules.py           # 行动点规则唯一真相源：校验 / 持久化 / 运行时访问器
-    db.py              # SQLAlchemy 模型（characters/messages/transactions/alliances/events/rounds）
+    db.py              # SQLAlchemy 模型（characters/messages/transactions/alliances/events/rounds/evaluations）
     bus.py             # WebSocket 发布订阅
     agents/
       tools.py         # 可供 LLM 调用的"动作工具"定义
@@ -120,6 +133,7 @@ backend/
       world.py         # 游戏循环、观察构造、淘汰、快照、实时推送
     api.py             # REST 控制/查询 + WebSocket + 存档/回放接口
     saves.py           # 本地存档：每回合归档、载入、回放读取
+    export_log.py      # 对局日志导出（<id>.log.json / <id>.log.jsonl，不含 API Key）
     main.py            # FastAPI 装配 + 托管前端
     static/home.html   # 首页：游玩（开始本剧 / 读取存档）与回放
     static/index.html  # 仪表盘（零构建原生 JS + SVG）
@@ -134,7 +148,7 @@ docs/DESIGN.md         # 完整设计梳理
 ## 调参入口（`backend/app/config.py`）
 
 - `SEED`：随机种子（复现实验）
-- `MAX_ROUNDS`：最大回合数
+- `MAX_ROUNDS`：最大回合数（界面「本局设置」可改、默认 30，环境变量 `WORLD_MAX_ROUNDS` 可覆盖）
 - `TICK_INTERVAL`：实时模式每回合间隔（秒）
 - `CAMPS`：阵营与模型映射、各阵营角色数量
 - `FOOD_PER_ROUND` / `HP_LOSS_NO_FOOD` / `FORAGE_GAIN` / `WORK_GAIN` / `ATTACK_POWER_RANGE`：资源与战斗规则
@@ -142,8 +156,14 @@ docs/DESIGN.md         # 完整设计梳理
 
 ## 数据导出 / 分析
 
-所有日志都在 `data/world.db`（SQLite）。可用任意 SQLite 工具或直接读 API：
-`/api/messages`、`/api/transactions`（代码内）、`/api/events`、`/api/leaderboard`、`/api/alliances` 进行复盘与可视化分析。
+所有过程、对话、心理活动、事件、终局评价都完整留痕，既方便复盘分析，也方便后续做成视频。
+
+- **活跃库**：`data/world.db`（SQLite），可用任意 SQLite 工具或 API（`/api/messages`、`/api/events`、`/api/leaderboard`、`/api/alliances`）复盘。
+- **对局日志导出**：在胜利横幅或「本局设置」弹窗里点「📜 导出对局日志」，会为当前存档生成两份文件（**不含 API Key**）：
+  - `<id>.log.json`：结构化完整对局——元信息 / 角色终态+长期记忆 / 逐回合对话（每条带 `kind = public(公开) | whisper(悄悄话) | self(内心独白) | system(系统)`）/ 事件 / 终局评价。
+  - `<id>.log.jsonl`：扁平时间线，每行一条 `winner / state / event / message / evaluation`，方便流式喂给视频生成或脚本分析。
+  - 文件位于 `backend/app/data/saves/` 同名存档旁；也可直接 `GET /api/saves/{id}/export_log?download=1` 下载、`GET /api/saves/{id}/log` 读结构。
+- **终局 AI 评价**：游戏结束后，每个角色会用自己的口吻复盘自己与（部分）他人，写入 `Evaluation` 表与对话流里的「【终局评价】…」，并出现在胜利横幅的评价列表；上面两份日志也包含它。
 
 ## 已知限制 / 后续可扩展
 
