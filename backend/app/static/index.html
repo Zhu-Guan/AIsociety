@@ -462,6 +462,11 @@ function esc(s){
     .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
     .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 }
+function fmtAP(n){
+  const v = Number(n);
+  if (!isFinite(v)) return "0";
+  return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
+}
 async function fetchJSON(u, opts){
   const r = await fetch(u, opts);
   if(!r.ok){
@@ -819,7 +824,7 @@ function charactersHTML(){
       <span class="del-x" title="${canEdit?'删除该角色':'请先暂停模拟'}" ${canEdit?'':'disabled style="opacity:.35;cursor:not-allowed"'}
         onclick="event.stopPropagation();${canEdit?`delChar('${esc(c.name)}')`:''}">✕</span>
       <div class="nm" title="${esc(c.camp)} 阵营"><span class="badge" style="background:${color}">${CAMP_EMOJI[c.camp]||esc(c.camp)}</span><span class="nm-txt">${esc(c.name)}</span></div>
-      <div class="mini"><span>金币 ${c.gold}</span><span>食物 ${c.food}/${MAX_FOOD}</span><span>生命 ${c.hp}</span><span>AP ${c.action_points}/${c.action_points_max}</span></div>
+      <div class="mini"><span>金币 ${c.gold}</span><span>食物 ${c.food}/${MAX_FOOD}</span><span>生命 ${c.hp}</span><span>AP ${fmtAP(c.action_points)}/${fmtAP(c.action_points_max)}</span></div>
       <div class="mini bp" title="背包 ${slots}/${state.backpackSlots} 格 · 共 ${items} 件 ｜ 当前：${esc(c.current_action||'-')}"><span>🎒 ${slots}/${state.backpackSlots}格 · ${items}件</span><span>${act}</span></div>
       ${(!c.alive && c.status === "dead") ? `<div class="mini" style="color:var(--bad)" title="${esc(c.death_cause||"已淘汰")}">🕯 ${esc((c.death_cause||"已淘汰").slice(0,20))}${(c.death_cause||"").length>20?"…":""}</div>` : ""}
       <div class="bar"><i style="width:${Math.min(100,c.gold/120*100)}%;background:#d29922"></i></div>
@@ -1251,15 +1256,15 @@ function renderApRules(){
   if (!body || !apDraft) return;
   const rows = apDraft.costs.map(x => `
     <tr class="k-${esc(x.kind)}"><td>${esc(x.name)}</td><td class="code">${esc(x.tool)}</td>
-      <td><input class="ap-num" id="apc_${esc(x.tool)}" type="number" min="0" max="20" step="1" value="${Number(x.ap)}"></td>
+      <td><input class="ap-num" id="apc_${esc(x.tool)}" type="number" min="0" max="20" step="any" value="${Number(x.ap)}"></td>
       <td class="note">${esc(x.note)}</td></tr>`).join("");
   body.innerHTML = `
     <div class="ap-top">
-      <label>每回合回满 <input class="ap-num" id="ap_per_turn" type="number" min="1" max="20" step="1" value="${Number(apDraft.per_turn)}"></label>
-      <label>决斗附加 <input class="ap-num" id="ap_duel" type="number" min="0" max="20" step="1" value="${Number(apDraft.duel_ap_cost)}"></label>
-      <label>工作每日 <input class="ap-num" id="ap_job" type="number" min="0" max="20" step="1" value="${Number(apDraft.job_ap_per_day)}"></label>
+      <label>每回合回满 <input class="ap-num" id="ap_per_turn" type="number" min="0.5" max="20" step="any" value="${Number(apDraft.per_turn)}"></label>
+      <label>决斗附加 <input class="ap-num" id="ap_duel" type="number" min="0" max="20" step="any" value="${Number(apDraft.duel_ap_cost)}"></label>
+      <label>工作每日 <input class="ap-num" id="ap_job" type="number" min="0" max="20" step="any" value="${Number(apDraft.job_ap_per_day)}"></label>
     </div>
-    <div class="ap-hint">所有数值取 0–20 的整数（每回合满 AP 至少 1），填 0 = 该动作免费。
+    <div class="ap-hint">所有数值取 0–20（可填小数，如 0.5 / 1.5）；每回合回满至少 0.5，填 0 = 该动作免费。
       回复正文是独白、固定不扣点。保存后引擎扣点、模型收到的工具描述与系统提示会一起更新。</div>
     <table class="ap-edit-tbl"><thead><tr><th>动作</th><th>工具 / 来源</th><th>AP</th><th>说明</th></tr></thead>
       <tbody>${rows}</tbody></table>`;
@@ -1281,17 +1286,19 @@ async function saveApRules(){
   if (!apDraft) return;
   const num = (id) => {
     const el = document.getElementById(id);
-    return el ? (parseInt(el.value, 10) || 0) : null;
+    if (!el) return null;
+    const v = parseFloat(el.value);
+    return isNaN(v) ? 0 : v;   // 空值按 0 处理（0 = 免费动作）
   };
   const pt = num("ap_per_turn"), du = num("ap_duel"), jb = num("ap_job");
-  if (pt === null || pt < 1 || pt > 20){ alert("每回合满行动点必须是 1–20 的整数"); return; }
+  if (pt === null || pt < 0.5 || pt > 20){ alert("每回合满行动点必须是 0.5–20 的数字（可含小数，如 2.5）"); return; }
   for (const [v, label] of [[du, "决斗附加"], [jb, "工作每日"]]){
-    if (v === null || v < 0 || v > 20){ alert(`「${label}」必须是 0–20 的整数`); return; }
+    if (v === null || v < 0 || v > 20){ alert(`「${label}」必须是 0–20 的数字（可含小数）`); return; }
   }
   const patch = {per_turn:pt, duel_ap_cost:du, job_ap_per_day:jb, costs:{}};
   for (const x of apDraft.costs){
     const v = num("apc_" + x.tool);
-    if (v === null || v < 0 || v > 20){ alert(`「${x.name}」必须是 0–20 的整数`); return; }
+    if (v === null || v < 0 || v > 20){ alert(`「${x.name}」必须是 0–20 的数字（可含小数）`); return; }
     patch.costs[x.tool] = v;
   }
   try {
@@ -1401,7 +1408,7 @@ function drawerDetailHTML(){
         <span>💰 金币 <b style="color:var(--text)">${d.gold}</b></span>
         <span>🍖 食物 <b style="color:var(--text)">${d.food}/${MAX_FOOD}</b></span>
         <span>❤ 生命 <b style="color:var(--text)">${d.hp}</b></span>
-        <span>⚡ AP <b style="color:var(--text)">${d.action_points}/${d.action_points_max}</b></span>
+        <span>⚡ AP <b style="color:var(--text)">${fmtAP(d.action_points)}/${fmtAP(d.action_points_max)}</b></span>
       </div>
       ${deathRow}
       <div class="row" style="display:flex;gap:8px;font-size:12px;margin-top:4px">

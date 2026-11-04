@@ -53,8 +53,8 @@ class Character(Base):
     alive: Mapped[bool] = mapped_column(Boolean, default=True)
     trust: Mapped[dict] = mapped_column(JSON, default=dict)   # {other_name: int}
     notes: Mapped[list] = mapped_column(JSON, default=list)   # 私有记忆笔记
-    action_points: Mapped[int] = mapped_column(Integer, default=4)        # 当前可用行动点
-    action_points_max: Mapped[int] = mapped_column(Integer, default=4)    # 每回合回满上限
+    action_points: Mapped[float] = mapped_column(Float, default=4.0)      # 当前可用行动点（支持小数，如 0.5）
+    action_points_max: Mapped[float] = mapped_column(Float, default=4.0)  # 每回合回满上限
     pos_x: Mapped[float] = mapped_column(Float, default=50.0)             # 小地图横坐标 0~100
     pos_y: Mapped[float] = mapped_column(Float, default=50.0)             # 小地图纵坐标 0~100
     current_action: Mapped[str] = mapped_column(String(40), default="😶 静观")  # 当前回合正在做的事
@@ -314,8 +314,8 @@ def _migrate() -> None:
     with engine.connect() as conn:
         cols = [r[1] for r in conn.execute(text("PRAGMA table_info(characters)")).fetchall()]
         for col, ddl in [
-            ("action_points", "INTEGER DEFAULT 4"),
-            ("action_points_max", "INTEGER DEFAULT 4"),
+            ("action_points", "FLOAT DEFAULT 4"),
+            ("action_points_max", "FLOAT DEFAULT 4"),
             ("pos_x", "FLOAT DEFAULT 50"),
             ("pos_y", "FLOAT DEFAULT 50"),
             ("current_action", "TEXT DEFAULT '😶 静观'"),

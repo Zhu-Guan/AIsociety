@@ -66,53 +66,66 @@ def defaults() -> dict:
     return copy.deepcopy(DEFAULT_RULES)
 
 
-def per_turn() -> int:
-    return int(_RULES["per_turn"])
+def per_turn() -> float:
+    return float(_RULES["per_turn"])
 
 
-def duel_ap_cost() -> int:
-    return int(_RULES["duel_ap_cost"])
+def duel_ap_cost() -> float:
+    return float(_RULES["duel_ap_cost"])
 
 
-def job_ap_per_day() -> int:
-    return int(_RULES["job_ap_per_day"])
+def job_ap_per_day() -> float:
+    return float(_RULES["job_ap_per_day"])
 
 
-def ap_cost(tool: str) -> int:
-    """取某工具的当前 AP 消耗；未知工具保守按 1 点计。"""
-    return int(_RULES["costs"].get(tool, 1))
+def ap_cost(tool: str) -> float:
+    """取某工具的当前 AP 消耗；未知工具保守按 1 点计。支持小数（如 0.5）。"""
+    return float(_RULES["costs"].get(tool, 1))
 
 
 def ap_cost_map() -> dict:
-    return dict(_RULES["costs"])
+    return {k: float(v) for k, v in _RULES["costs"].items()}
+
+
+def _fmt_number(n) -> str:
+    """把 AP 数值格式化为干净的字符串：整数去小数，小数最多两位小数且去尾零。"""
+    n = float(n)
+    if n == int(n):
+        return str(int(n))
+    return f"{n:.2f}".rstrip("0").rstrip(".")
 
 
 def ap_summary_text() -> str:
     """给模型看的 AP 规则说明，随用户改动动态生成（按消耗值分组，简洁且准确）。"""
-    by: Dict[int, list] = {}
+    by: Dict[float, list] = {}
     for name, cost in _RULES["costs"].items():
-        by.setdefault(int(cost), []).append(name)
+        by.setdefault(round(float(cost), 2), []).append(name)
     parts = []
     for cost, names in sorted(by.items()):
-        parts.append(f"{'/'.join(names)} {'不消耗' if cost == 0 else f'各 {cost} 点'}")
+        parts.append(f"{'/'.join(names)} {'不消耗' if cost == 0 else f'各 {_fmt_number(cost)} 点'}")
     return (
-        f"每回合回满 {per_turn()} 点行动点(AP)，只有调用工具才消耗——" + "；".join(parts) + "；"
-        f"抢购选 mode=duel 或主动发起决斗再额外消耗 {duel_ap_cost()} 点"
-        f"（AP 不足则自动改为竞价），工作期间每工作日自动扣 {job_ap_per_day()} 点；"
+        f"每回合回满 {_fmt_number(per_turn())} 点行动点(AP)，只有调用工具才消耗——" + "；".join(parts) + "；"
+        f"抢购选 mode=duel 或主动发起决斗再额外消耗 {_fmt_number(duel_ap_cost())} 点"
+        f"（AP 不足则自动改为竞价），工作期间每工作日自动扣 {_fmt_number(job_ap_per_day())} 点；"
         "自然语言发言不消耗 AP。"
     )
 
 
 # ---------------- 校验与写入 ----------------
-def _as_int(value, label: str, lo: int, hi: int) -> int:
+def _as_number(value, label: str, lo: float, hi: float) -> float:
+    """接受 int / float / 数字字符串（含小数），校验落在 [lo, hi] 内，返回 float。"""
     if isinstance(value, bool):
-        raise ValueError(f"{label} 必须是 {lo}~{hi} 的整数")
-    if isinstance(value, int):
-        n = value
-    elif isinstance(value, str) and value.strip().lstrip("-").isdigit():
-        n = int(value.strip())
-    else:
-        raise ValueError(f"{label} 必须是 {lo}~{hi} 的整数")
+        raise ValueError(f"{label} 必须是 {lo}~{hi} 的数字")
+    try:
+        if isinstance(value, (int, float)):
+            n = float(value)
+        elif isinstance(value, str) and value.strip() != "":
+            n = float(value.strip())
+        else:
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise ValueError(f"{label} 必须是 {lo}~{hi} 的数字（可含小数，如 0.5）")
+    n = round(n, 4)  # 去掉浮点误差产生的 0.30000000000000004 之类脏值
     if n < lo or n > hi:
         raise ValueError(f"{label} 必须在 {lo}~{hi} 之间")
     return n
@@ -126,7 +139,7 @@ def _sanitize(patch: dict, base: dict | None = None) -> dict:
     for key in _SCALAR_KEYS:
         if key in patch:
             lo, hi = (_PER_TURN_MIN, _PER_TURN_MAX) if key == "per_turn" else (_COST_MIN, _COST_MAX)
-            out[key] = _as_int(patch[key], key, lo, hi)
+            out[key] = _as_number(patch[key], key, lo, hi)
     if "costs" in patch:
         costs = patch["costs"]
         if not isinstance(costs, dict):
@@ -135,7 +148,7 @@ def _sanitize(patch: dict, base: dict | None = None) -> dict:
         for tool, val in costs.items():
             if tool not in DEFAULT_COSTS:
                 continue  # 忽略未知工具，避免把垃圾写进规则
-            merged[tool] = _as_int(val, f"消耗·{tool}", _COST_MIN, _COST_MAX)
+            merged[tool] = _as_number(val, f"消耗·{tool}", _COST_MIN, _COST_MAX)
         out["costs"] = merged
     return out
 
@@ -184,7 +197,7 @@ def _sync_characters(session) -> None:
     cap = per_turn()
     for c in rows:
         c.action_points_max = cap
-        c.action_points = min(int(c.action_points or 0), cap)
+        c.action_points = min(float(c.action_points or 0), cap)
     session.commit()
 
 
