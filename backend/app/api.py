@@ -3,7 +3,7 @@ import asyncio
 import os
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from . import rules as ap_rules, saves
 from .bus import bus
@@ -986,6 +986,17 @@ def register_routes(app: FastAPI) -> None:
     @app.get("/replay", include_in_schema=False)
     async def page_replay():
         return FileResponse(os.path.join(_STATIC, "replay.html"))
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon():
+        # 浏览器会自动请求 /favicon.ico；这里返回一个内联 SVG 图标，避免 404 噪声。
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+            '<rect width="64" height="64" rx="14" fill="#0e1116"/>'
+            '<text x="32" y="44" font-size="38" text-anchor="middle">🤖</text>'
+            '</svg>'
+        )
+        return Response(content=svg, media_type="image/svg+xml")
 
     # ---------- WebSocket 实时推送 ----------
     @app.websocket("/ws")
