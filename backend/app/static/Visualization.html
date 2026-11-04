@@ -144,6 +144,7 @@ refreshRoster();
 
 let running = false, replay = null, roundIndex = 0, eventIndex = 0, eventTimer = null;
 let storyQueue=[], storyIndex=0, focusNames=new Set(), storyActive=false;
+let arena=null, activeStoryEnd=0;
 function makeStories(rd){
   const events=(rd.events||[]).map(e=>({type:"event",data:e}));
   const messages=(rd.messages||[]).filter(m=>!m.system && m.from && m.to && m.from!==m.to)
@@ -160,7 +161,11 @@ function storyActors(item){
 function showStory(item){
   const actors=storyActors(item);
   focusNames=new Set(actors.map(a=>a.name));storyActive=true;
-  effects=[];
+  arena=null;effects=[];
+  // Cancel stale actions. Nonparticipants stay where they are while the story plays.
+  for(const a of agents){a.route=[];a.tx=a.x;a.ty=a.y;}
+  const duration=Math.max(1500,Number(el("speed").value)*1.6);
+  activeStoryEnd=performance.now()+duration;
   if(item.type==="event"){
     const e=item.data;
     el("storyKind").textContent="真实事件 · "+(e.type||"事件");
@@ -186,7 +191,7 @@ function finishRound(){
     el("storyTitle").textContent=dead.map(a=>a.name).join("、")+" 已死亡";
     el("storyDetail").textContent="依据该回合存档状态确认";
   }
-  storyActive=false;focusNames.clear();effects=[];
+  storyActive=false;focusNames.clear();arena=null;effects=[];
   if(roundIndex===replay.rounds.length-1){
     running=false;el("toggle").textContent="▶ 重播";
     el("eventLabel").textContent="回放结束";
@@ -274,7 +279,22 @@ function playEvent(e, updateLabel=true) {
   const spot=Object.keys(spots).find(k=>(type+" "+title).includes(k));
   const b=buildings[spots[spot] ?? (kind==="heal"?1:kind==="work"?3:kind==="forage"?2:kind==="buy"?0:5)];
   if(actors.length>=2 && ["attack","alliance","trade"].includes(kind)){
-    const center={x:clamp((actors[0].x+actors[1].x)/2,150,1130),y:clamp((actors[0].y+actors[1].y)/2,110,620)};
+    const center={x:clamp((actors[0].x+actors[1].x)/2,180,1100),y:clamp((actors[0].y+actors[1].y)/2,140,580)};
+    if(kind==="attack"){
+      arena={x:center.x,y:center.y,radius:125,participants:new Set(actors.slice(0,2).map(a=>a.name))};
+      // Clear the combat area before the fighters move in.
+      for(const a of agents){
+        if(!a.alive||arena.participants.has(a.name))continue;
+        const dx=a.x-center.x,dy=a.y-center.y,d=Math.hypot(dx,dy);
+        if(d<arena.radius+35){
+          const angle=d<1?(agents.indexOf(a)*2.4):Math.atan2(dy,dx);
+          const distance=arena.radius+55;
+          a.x=clamp(center.x+Math.cos(angle)*distance,25,W-25);
+          a.y=clamp(center.y+Math.sin(angle)*distance,30,H-30);
+          a.route=[];a.tx=a.x;a.ty=a.y;
+        }
+      }
+    }
     actors.slice(0,2).forEach((a,i)=>routeTo(a,center.x+(i===0?-60:60),center.y));
     effect(kind,actors[0],actors[1],title);
   }else{
@@ -346,7 +366,7 @@ function showRound(index, seek=false) {
   el("storyDetail").textContent="按重要程度依次讲述；其他角色不会抢走注意力。";
   el("storyCount").textContent="";
   if(seek) {
-    effects=[];
+    effects=[];arena=null;
     // Seeking rebuilds approximate destinations from historical events.
     // Ordinary playback never resets coordinates between rounds.
     occupied.clear();
@@ -497,12 +517,25 @@ function updateAgents() {
   const now=performance.now(),dt=Math.min(50,now-frameTime);frameTime=now;
   for(const a of agents){
     if(!a.alive)continue;
+    if(storyActive&&!focusNames.has(a.name))continue;
     if(a.route?.length){
       const target=a.route[0],dx=target.x-a.x,dy=target.y-a.y,dist=Math.hypot(dx,dy);
       if(dist<3){a.x=target.x;a.y=target.y;a.route.shift();}
       else{
         const step=Math.min(dist,(a.speed||3)*dt/16.67);
         a.x+=dx/dist*step;a.y+=dy/dist*step;
+      }
+    }
+  }
+  if(arena){
+    for(const a of agents){
+      if(!a.alive||arena.participants.has(a.name))continue;
+      const dx=a.x-arena.x,dy=a.y-arena.y,d=Math.hypot(dx,dy);
+      if(d<arena.radius+24){
+        const angle=d<1?agents.indexOf(a)*2.4:Math.atan2(dy,dx);
+        a.x=clamp(arena.x+Math.cos(angle)*(arena.radius+26),25,W-25);
+        a.y=clamp(arena.y+Math.sin(angle)*(arena.radius+26),30,H-30);
+        a.route=[];a.tx=a.x;a.ty=a.y;
       }
     }
   }
