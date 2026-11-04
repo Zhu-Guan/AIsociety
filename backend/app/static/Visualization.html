@@ -144,6 +144,28 @@ function spawnPoint(i,n) {
   return {x:165+col*135,y:80+row*560};
 }
 const occupied = new Map();
+let effects=[], frameTime=performance.now();
+const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+function effect(kind,from,to,label="",duration=1700){
+  effects.push({kind,from,to,label,start:performance.now(),duration});
+}
+function routeTo(a,x,y){
+  if(!a)return;
+  x=clamp(x,25,W-25);y=clamp(y,30,H-25);
+  const start={x:a.x,y:a.y};
+  // Route through the road intersection, preserving each character's position.
+  const points=[start];
+  const horizontal=Math.abs(a.x-640)+Math.abs(y-365);
+  const vertical=Math.abs(a.y-365)+Math.abs(x-640);
+  if(Math.hypot(x-a.x,y-a.y)>140){
+    if(horizontal<vertical) points.push({x:640,y:a.y},{x:640,y:365},{x:x,y:365});
+    else points.push({x:a.x,y:365},{x:640,y:365},{x:640,y:y});
+  }
+  points.push({x,y});
+  a.route=points.slice(1).filter((p,i,arr)=>i===0||Math.hypot(p.x-arr[i-1].x,p.y-arr[i-1].y)>1);
+  a.tx=x;a.ty=y;
+}
+
 function spreadDestination(a, b, groupIndex=0, groupSize=1) {
   const key=b.name;
   if(!occupied.has(key)) occupied.set(key,new Map());
@@ -155,13 +177,13 @@ function spreadDestination(a, b, groupIndex=0, groupSize=1) {
   const radius=65+35*Math.sqrt(slot);
   const x=b.x+Math.cos(angle)*radius;
   const y=b.y+Math.sin(angle)*radius;
-  moveTo(a,x,y);
+  routeTo(a,x,y);
 }
 const spots = {
   "工作":3,"打工":3,"采集":2,"森林":2,"食物":0,"吃":0,
   "购买":0,"治疗":1,"医院":1,"武器":4,"竞价":4,"决斗":5,"战争":5,"攻击":5
 };
-function moveTo(a,x,y) {if(a){a.tx=Math.max(25,Math.min(W-25,x));a.ty=Math.max(30,Math.min(H-25,y));}}
+function moveTo(a,x,y) {routeTo(a,x,y);}
 function eventActors(e) {
   const raw = Array.isArray(e.involved) ? e.involved : [];
   const names = raw.map(v=>typeof v==="string"?v:(v?.name||"")).filter(Boolean);
@@ -169,15 +191,75 @@ function eventActors(e) {
   const combined = String(e.title||"")+" "+String(e.detail||"");
   return agents.filter(a=>combined.includes(a.name)).slice(0,3);
 }
+function classify(e){
+  const t=(String(e.type||"")+" "+String(e.title||"")+" "+String(e.detail||"")).toLowerCase();
+  if(/attack|duel|combat|战斗|决斗|攻击|伤害|击败/.test(t))return "attack";
+  if(/alliance|结盟|联盟|同盟/.test(t))return "alliance";
+  if(/transfer|交易|转账|金币|赠送/.test(t))return "trade";
+  if(/heal|medicine|治疗|恢复|用药/.test(t))return "heal";
+  if(/job|work|工作|打工/.test(t))return "work";
+  if(/buy|购买|买入/.test(t))return "buy";
+  if(/forage|采集/.test(t))return "forage";
+  return "event";
+}
 function playEvent(e, updateLabel=true) {
   const type=String(e.type||""), title=String(e.title||type);
-  const actors=eventActors(e);
-  if(updateLabel) el("eventLabel").textContent="第 "+replay.rounds[roundIndex].round+" 回合 · "+title;
+  const actors=eventActors(e).filter(a=>a.alive);
+  if(updateLabel)el("eventLabel").textContent="第 "+replay.rounds[roundIndex].round+" 回合 · "+title;
+  const kind=classify(e);
   const spot=Object.keys(spots).find(k=>(type+" "+title).includes(k));
-  const b=buildings[spots[spot] ?? 5];
-  actors.filter(a=>a.alive).forEach((a,i)=>spreadDestination(a,b,i,actors.length));
-  // Death is determined by the recorded snapshot, not by event participants.
-  // An elimination event may mention both winner and loser.
+  const b=buildings[spots[spot] ?? (kind==="heal"?1:kind==="work"?3:kind==="forage"?2:kind==="buy"?0:5)];
+  if(actors.length>=2 && ["attack","alliance","trade"].includes(kind)){
+    const center={x:clamp((actors[0].x+actors[1].x)/2,150,1130),y:clamp((actors[0].y+actors[1].y)/2,110,620)};
+    actors.slice(0,2).forEach((a,i)=>routeTo(a,center.x+(i===0?-35:35),center.y));
+    effect(kind,actors[0],actors[1],title);
+  }else{
+    actors.forEach((a,i)=>spreadDestination(a,b,i,actors.length));
+    if(actors.length)effect(kind,actors[0],null,title);
+  }
+}
+function playMessage(m){
+  if(m.system||m.kind==="self"||m.to==="self")return;
+  const from=byName(m.from),to=byName(m.to);
+  if(!from||!from.alive)return;
+  const privateMsg=!!(m.private||m.kind==="whisper");
+  const text=String(m.content||"").replace(/\\s+/g," ").slice(0,38);
+  if(to&&to.alive){
+    const cx=clamp((from.x+to.x)/2,140,1140),cy=clamp((from.y+to.y)/2,100,620);
+    routeTo(from,cx-36,cy);routeTo(to,cx+36,cy);
+  }
+  effect(privateMsg?"whisper":"speak",from,to&&to.alive?to:null,text,2300);
+}
+function drawEffects(now){
+  effects=effects.filter(e=>now-e.start<e.duration);
+  for(const e of effects){
+    const t=clamp((now-e.start)/e.duration,0,1),alpha=Math.min(1,t*6,(1-t)*4);
+    const a=e.from,b=e.to;
+    if(!a||(e.kind!=="death"&&!a.alive))continue;
+    ctx.save();ctx.globalAlpha=alpha;
+    if(b&&b.alive){
+      ctx.strokeStyle=({attack:"#fb7185",alliance:"#34d399",trade:"#fbbf24",whisper:"#c4b5fd",speak:"#93c5fd"})[e.kind]||"#94a3b8";
+      ctx.lineWidth=e.kind==="attack"?5:3;
+      ctx.setLineDash(e.kind==="whisper"?[5,7]:[]);
+      ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();ctx.setLineDash([]);
+      if(e.kind==="attack"&&t>.35&&t<.65){
+        ctx.fillStyle="#fb7185";ctx.font="bold 30px Arial";ctx.fillText("⚔️",b.x,b.y-35);
+      }
+      if(e.kind==="trade"||e.kind==="alliance"){
+        ctx.font="26px Arial";ctx.fillText(e.kind==="trade"?"🪙":"🤝",(a.x+b.x)/2,(a.y+b.y)/2-22);
+      }
+    }
+    const symbol=({work:"⚒️",heal:"💚",buy:"🛒",forage:"🌿",attack:"⚔️",alliance:"🤝",trade:"🪙",whisper:"🤫",speak:"💬"})[e.kind]||"✦";
+    ctx.font="22px Arial";ctx.textAlign="center";
+    ctx.fillText(symbol,a.x,a.y-38-10*Math.sin(t*Math.PI));
+    if(e.label){
+      const label=e.label.slice(0,32),x=clamp(a.x,95,W-95),y=clamp(a.y-66,34,H-25);
+      ctx.font="12px Arial";const width=Math.min(230,ctx.measureText(label).width+18);
+      ctx.fillStyle="#0f172ae8";ctx.beginPath();ctx.roundRect(x-width/2,y-16,width,25,7);ctx.fill();
+      ctx.fillStyle="#fff";ctx.fillText(label,x,y+1);
+    }
+    ctx.restore();
+  }
 }
 function applySnapshot(rd) {
   if(!Array.isArray(rd.snapshot)) return;
@@ -348,24 +430,20 @@ function drawWorld() {
 }
 
 function updateAgents() {
-  for(const a of agents) {
-    if (!a.alive) continue;
-    const dx = a.tx-a.x;
-    const dy = a.ty-a.y;
-    const dist = Math.hypot(dx,dy);
-
-    if(dist >= 3) {
-      const step = Math.min(a.speed,dist);
-      a.x += dx/dist*step;
-      a.y += dy/dist*step;
-    }
+  const now=performance.now(),dt=Math.min(50,now-frameTime);frameTime=now;
+  for(const a of agents){
+    if(!a.alive)continue;
+    if(!a.route?.length)continue;
+    const target=a.route[0],dx=target.x-a.x,dy=target.y-a.y,dist=Math.hypot(dx,dy);
+    if(dist<3){a.x=target.x;a.y=target.y;a.route.shift();continue;}
+    const step=Math.min(dist,(a.speed||3)*dt/16.67);
+    a.x+=dx/dist*step;a.y+=dy/dist*step;
   }
 }
-
 function loop() {
   drawWorld();
   updateAgents();
-  agents.forEach(drawAgent);
+  agents.forEach(drawAgent);\n  drawEffects(performance.now());
   requestAnimationFrame(loop);
 }
 loop();
