@@ -28,6 +28,8 @@
     border-radius: 8px;
     cursor: pointer;
   }
+  .controls {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  select {background:#1e293b;color:white;border:1px solid #475569;border-radius:7px;padding:9px}
   .stage {
     width: min(96vw, 1280px);
     margin: auto;
@@ -44,13 +46,13 @@
 <body>
 <header>
   <h2>🌍 AI Society — 2D World</h2>
-  <button id="toggle">暂停动画</button>
+  <div class="controls"><select id="saveSelect" aria-label="选择存档"></select><button id="loadReplay">加载存档</button><button id="prev">◀</button><button id="toggle">▶ 播放</button><button id="next">▶</button><select id="speed"><option value="2200">慢速</option><option value="1200" selected>正常</option><option value="500">快速</option></select><span id="roundLabel">—</span></div>
 </header>
 
 <div class="stage">
   <canvas id="game" width="1280" height="720"></canvas>
 </div>
-<p id="agentCount">正在读取后端角色…</p>
+<p id="agentCount">正在读取后端角色…</p><p id="eventLabel" aria-live="polite">选择存档后播放真实事件（角色路线为演出补间）</p>
 
 <script>
 const canvas = document.getElementById("game");
@@ -127,14 +129,121 @@ async function refreshRoster() {
   }
 }
 refreshRoster();
-setInterval(refreshRoster,5000);
+// 回放时使用存档角色，不再用实时阵容覆盖。
 
-let running = true;
-document.getElementById("toggle").onclick = () => {
-  running = !running;
-  document.getElementById("toggle").textContent =
-    running ? "暂停动画" : "继续动画";
+let running = false, replay = null, roundIndex = 0, eventIndex = 0, eventTimer = null;
+const el = id => document.getElementById(id);
+const api = async path => {
+  const r = await fetch(path,{cache:"no-store"});
+  if(!r.ok) throw Error("HTTP "+r.status);
+  return r.json();
 };
+const byName = name => agents.find(a=>a.name===name);
+const spots = {
+  "工作":3,"打工":3,"采集":2,"森林":2,"食物":0,"吃":0,
+  "购买":0,"治疗":1,"医院":1,"武器":4,"竞价":4,"决斗":5,"战争":5,"攻击":5
+};
+function moveTo(a,x,y) {if(a){a.tx=Math.max(25,Math.min(W-25,x));a.ty=Math.max(30,Math.min(H-25,y));}}
+function eventActors(e) {
+  const raw = Array.isArray(e.involved) ? e.involved : [];
+  const names = raw.map(v=>typeof v==="string"?v:(v?.name||"")).filter(Boolean);
+  if(names.length) return names.map(byName).filter(Boolean);
+  const combined = String(e.title||"")+" "+String(e.detail||"");
+  return agents.filter(a=>combined.includes(a.name)).slice(0,3);
+}
+function playEvent(e) {
+  const type=String(e.type||""), title=String(e.title||type);
+  const actors=eventActors(e);
+  el("eventLabel").textContent="第 "+replay.rounds[roundIndex].round+" 回合 · "+title;
+  const spot=Object.keys(spots).find(k=>(type+" "+title).includes(k));
+  const b=buildings[spots[spot] ?? 5];
+  actors.forEach((a,i)=>moveTo(a,b.x+(i-(actors.length-1)/2)*38,b.y+65));
+  if(/淘汰|死亡/.test(type+" "+title)) {
+    actors.forEach(a=>{a.pendingDeath=true;});
+  }
+}
+function applySnapshot(rd) {
+  if(!Array.isArray(rd.snapshot)) return;
+  for(const item of rd.snapshot) {
+    const a=byName(item.name);
+    if(!a) continue;
+    a.gold=item.gold; a.hp=item.hp;
+    if(item.alive===false || item.status==="dead" || item.status==="死亡" || (typeof item.hp==="number" && item.hp<=0)) a.alive=false;
+  }
+}
+function showRound(index) {
+  if(!replay) return;
+  roundIndex=Math.max(0,Math.min(index,replay.rounds.length-1));
+  eventIndex=0;
+  agents.forEach(a=>{a.pendingDeath=false;});
+  // 跳转回合时，从第一回合依次应用快照，避免倒退后仍保持死亡状态。
+  agents.forEach(a=>{a.alive=true;});
+  for(let i=0;i<roundIndex;i++) applySnapshot(replay.rounds[i]);
+  const rd=replay.rounds[roundIndex];
+  el("roundLabel").textContent="回合 "+rd.round+" / "+replay.rounds[replay.rounds.length-1].round;
+  el("eventLabel").textContent="第 "+rd.round+" 回合 · "+(rd.events?.length||0)+" 条事件";
+  if(!(rd.events||[]).length) applySnapshot(rd);
+}
+function tickReplay() {
+  if(!running||!replay) return;
+  const rd=replay.rounds[roundIndex];
+  if(eventIndex<(rd.events||[]).length) {
+    playEvent(rd.events[eventIndex++]);
+  } else {
+    applySnapshot(rd);
+    agents.forEach(a=>{if(a.pendingDeath)a.alive=false;});
+    if(roundIndex===replay.rounds.length-1) {
+      running=false;el("toggle").textContent="▶ 重播";
+      el("eventLabel").textContent="回放结束 · "+(replay.winner?.name||replay.winner||"请查看结果");
+      return;
+    }
+    showRound(roundIndex+1);
+  }
+  eventTimer=setTimeout(tickReplay,Number(el("speed").value));
+}
+function stopReplay() {running=false;clearTimeout(eventTimer);el("toggle").textContent="▶ 播放";}
+el("toggle").onclick=()=>{
+  if(running){stopReplay();return;}
+  if(!replay){el("eventLabel").textContent="请先加载存档";return;}
+  if(roundIndex===replay.rounds.length-1 && eventIndex>=(replay.rounds[roundIndex].events||[]).length) showRound(0);
+  running=true;el("toggle").textContent="⏸ 暂停";tickReplay();
+};
+el("prev").onclick=()=>{stopReplay();showRound(roundIndex-1);};
+el("next").onclick=()=>{stopReplay();showRound(roundIndex+1);};
+el("loadReplay").onclick=async()=>{
+  stopReplay();
+  try {
+    const id=el("saveSelect").value;
+    if(!id) throw Error("没有可用存档");
+    const meta=await api("/api/replay/"+encodeURIComponent(id));
+    const count=Number(meta.rounds)||0;
+    if(!count) throw Error("该存档还没有回合");
+    const rounds=await Promise.all(Array.from({length:count},(_,i)=>
+      api("/api/replay/"+encodeURIComponent(id)+"/round/"+(i+1))));
+    replay={rounds,winner:meta.winner};
+    const names=meta.characters||[];
+    const existing=new Map(agents.map(a=>[a.name,a]));
+    agents=names.map((c,i)=>{
+      const angle=i*2*Math.PI/Math.max(names.length,1),x=640+Math.cos(angle)*175,y=365+Math.sin(angle)*175;
+      return {...(existing.get(c.name)||{x,y,tx:x,ty:y,speed:2.8}),name:c.name,camp:c.camp,
+        color:campColors[c.camp]||"#cbd5e1",alive:true,speed:2.8};
+    });
+    showRound(0);
+    el("agentCount").textContent=agents.length+" AI Agents · Archive replay · Real events";
+  } catch(error){el("eventLabel").textContent="加载失败："+error.message;console.error(error);}
+};
+async function loadSaves(){
+  try{
+    const d=await api("/api/saves");
+    const saves=(d.saves||[]).filter(s=>s.exists);
+    el("saveSelect").replaceChildren(...saves.map(s=>{
+      const o=document.createElement("option");o.value=s.id;o.textContent=s.name||s.id;return o;
+    }));
+    if(d.active && saves.some(s=>s.id===d.active))el("saveSelect").value=d.active;
+    if(!saves.length)el("eventLabel").textContent="暂无存档，先运行一局游戏";
+  }catch(e){el("eventLabel").textContent="存档列表读取失败："+e.message;}
+}
+loadSaves();
 
 function drawBuilding(b) {
   ctx.fillStyle = "#0003";
@@ -210,11 +319,7 @@ function updateAgents() {
     const dy = a.ty-a.y;
     const dist = Math.hypot(dx,dy);
 
-    if(dist < 3) {
-      const b = buildings[Math.floor(Math.random()*buildings.length)];
-      a.tx = b.x + (Math.random()-.5)*110;
-      a.ty = b.y + 55 + Math.random()*25;
-    } else {
+    if(dist >= 3) {
       const step = Math.min(a.speed,dist);
       a.x += dx/dist*step;
       a.y += dy/dist*step;
@@ -224,7 +329,7 @@ function updateAgents() {
 
 function loop() {
   drawWorld();
-  if(running) updateAgents();
+  updateAgents();
   agents.forEach(drawAgent);
   requestAnimationFrame(loop);
 }
