@@ -59,13 +59,16 @@ def _duel_rules() -> str:
     )
 
 
-def build_tool_specs() -> list:
+def build_tool_specs(disabled: set | None = None) -> list:
     """每次决策前调用：用当前 AP 规则重新生成工具描述。
 
     用户改了消耗值后，引擎立即按新值扣点；若这里还用旧数字，模型会按错误预算规划动作，
     所以不能把 TOOL_SPECS 当成永久常量缓存。
+
+    disabled：被管理员关闭的设施对应的购买工具名集合（如 {"buy_food"}），
+    关闭餐厅/医院/武器库时传入，使模型看不到也调不了这些购买动作。
     """
-    return [
+    all_specs = [
         {
             "type": "function",
             "function": {
@@ -321,6 +324,11 @@ def build_tool_specs() -> list:
             },
         },
     ]
+    if disabled:
+        disabled = set(disabled)
+        all_specs = [s for s in all_specs
+                     if s.get("function", {}).get("name") not in disabled]
+    return all_specs
 
 
 # 兼容旧引用：这是「模块加载时」的默认快照。真正下发模型请用 build_tool_specs()。

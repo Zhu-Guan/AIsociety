@@ -46,6 +46,9 @@ MAX_FOOD = int(os.environ.get("WORLD_MAX_FOOD", "30"))   # 满饱食度上限
 INIT_HP = 100
 MAX_HP = INIT_HP          # 生命上限（药品回血不会超过此值）
 INIT_GOLD_RANGE = (50, 100)
+# 所有 AI 起始金币统一为固定值，保证开局状态完全一致（公平博弈）。
+# INIT_GOLD_RANGE 仅保留作参考；重置世界时一律用 INIT_GOLD。
+INIT_GOLD = 75
 FORAGE_GAIN = (3, 5)     # 采集获得"野菜"株数区间
 # 采集产物：野菜（每株 = 1 饱食度），采集获得 3~5 株，存入角色背包，需进食才转化饱食度
 WILD_VEG = {"name": "野菜", "icon": "🌿", "restore": 1}

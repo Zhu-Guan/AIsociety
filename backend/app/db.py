@@ -304,6 +304,49 @@ def clear_roster(session) -> None:
         session.commit()
 
 
+# ---------- 设施开关（管理员可关闭餐厅 / 医院 / 武器库）----------
+# 关闭某设施后，对应购买工具与菜单从 AI 的观察中移除；三处全部关闭时，
+# 世界进入「纯博弈生存模式」——AI 只能靠采集野菜维生、靠击败对手掠夺武器，
+# 核心玩法变为结盟 / 交流 / 背叛 / 攻击。
+FACILITIES_KEY = "facilities:enabled"
+
+DEFAULT_FACILITIES = {"restaurant": True, "hospital": True, "weapon": True}
+
+
+def load_facilities(session) -> dict:
+    """读取设施开关；缺省/损坏时回退到全部开启。"""
+    row = session.get(KV, FACILITIES_KEY)
+    if row is not None and row.value:
+        try:
+            data = json.loads(row.value)
+            if isinstance(data, dict):
+                out = dict(DEFAULT_FACILITIES)
+                for k, v in data.items():
+                    if k in out:
+                        out[k] = bool(v)
+                return out
+        except (ValueError, TypeError):
+            pass
+    return dict(DEFAULT_FACILITIES)
+
+
+def save_facilities(session, facilities: dict) -> None:
+    out = dict(DEFAULT_FACILITIES)
+    for k, v in (facilities or {}).items():
+        if k in out:
+            out[k] = bool(v)
+    session.merge(KV(key=FACILITIES_KEY,
+                     value=json.dumps(out, ensure_ascii=False)))
+    session.commit()
+
+
+def is_survival_mode(facilities: dict | None) -> bool:
+    """三处文明设施全部关闭时，世界进入纯博弈生存模式。"""
+    f = facilities or DEFAULT_FACILITIES
+    return not (f.get("restaurant", True) or f.get("hospital", True)
+                or f.get("weapon", True))
+
+
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     _migrate()

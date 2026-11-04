@@ -452,7 +452,8 @@ const state = {
   apCosts:null, mapOpen:true,
   weaponsMenu:[], weaponStock:2,
   stepMode:false, frame:null, frameIndex:0, frameTotal:0,
-  game:{game_over:false, winner:null, win_reason:""}, evaluations:[]
+  game:{game_over:false, winner:null, win_reason:""}, evaluations:[],
+  facilities:null, gameMode:"civilized"
 };
 let ws = null, wsClosed = false;
 let MAX_FOOD = 30;   // 满饱食度上限（由后端 /api/state 或 WS 推送同步）
@@ -502,6 +503,8 @@ function applyMeta(d){
   if (d.winner !== undefined) state.game.winner = d.winner;
   if (d.win_reason !== undefined) state.game.win_reason = d.win_reason;
   if (d.evaluations) state.evaluations = d.evaluations;
+  if (d.facilities) state.facilities = d.facilities;
+  if (d.game_mode) state.gameMode = d.game_mode;
 }
 
 async function refresh(){
@@ -799,6 +802,8 @@ function headerHTML(){
     <span class="pill">状态 <b style="color:${state.running ? "var(--good)" : "var(--muted)"}">${state.running ? "运行中" : "已暂停"}</b></span>
     <span class="pill" title="配了 API Key 的角色由真实模型自主决策；没配的自动走 Mock。点开可看每个角色实际状态">
       决策 <b style="color:${live ? "var(--good)" : "var(--warn)"}">${live ? `真实 LLM ${state.liveCount}/${state.totalChars}` : "Mock 随机占位"}</b></span>
+    <span class="pill" title="管理员可在 ⚙ 模型配置 里关闭餐厅/医院/武器库；全部关闭即进入纯博弈生存模式">
+      模式 <b style="color:${state.gameMode === "survival" ? "var(--warn)" : "var(--good)"}">${state.gameMode === "survival" ? "⚔ 纯博弈" : "文明社会"}</b></span>
     <div class="controls">
       <button class="primary" onclick="ctrl('start')">▶ 开始</button>
       <button onclick="ctrl('pause')">⏸ 暂停</button>
@@ -934,12 +939,25 @@ function minimapSVG(){
   const chars = (state.summary ? state.summary.characters : []) || [];
   if (!chars.length) return '<div class="empty">暂无</div>';
   const S = 100, W = 360, H = 320, sx = W / S, sy = H / S;
-  const lm = MAP_LANDMARKS.map(m => `
+  const fac = state.facilities || {};
+  const lm = MAP_LANDMARKS.map(m => {
+    const closed = (m.id === "restaurant" || m.id === "hospital" || m.id === "weapon") && fac[m.id] === false;
+    if (closed){
+      return `
+    <g transform="translate(${m.x*sx},${m.y*sy})" opacity="0.4">
+      <circle r="17" fill="#262b33" stroke="#3a4049" stroke-dasharray="3 3"/>
+      <text x="0" y="6" text-anchor="middle" font-size="16">${m.icon}</text>
+      <text x="0" y="30" text-anchor="middle" font-size="8" fill="#8b97a6">${esc(m.name)}</text>
+      <text x="0" y="40" text-anchor="middle" font-size="7" fill="#f85149">· 停业 ·</text>
+    </g>`;
+    }
+    return `
     <g transform="translate(${m.x*sx},${m.y*sy})">
       <circle r="17" fill="#1f2630" stroke="#2a313c"/>
       <text x="0" y="6" text-anchor="middle" font-size="16">${m.icon}</text>
       <text x="0" y="32" text-anchor="middle" font-size="9" fill="#8b97a6">${esc(m.name)}</text>
-    </g>`).join("");
+    </g>`;
+  }).join("");
   const posOf = {}; chars.forEach(c => { posOf[c.name] = [(c.pos_x||50)*sx, (c.pos_y||50)*sy]; });
   const lines = (state.alliances||[]).filter(a => a.status === "active").map(a => {
     const p1 = posOf[a.a], p2 = posOf[a.b]; if (!p1 || !p2) return "";
@@ -1006,6 +1024,9 @@ function townHTML(){
 
 function restaurantHTML(){
   const menu = state.menu || [];
+  if ((state.facilities || {}).restaurant === false)
+    return `<div class="menu-note" style="border-color:#f85149;color:#f85149">
+      🚫 餐厅已被管理员关闭。AI 无法购买食物，只能靠 forage 采集野菜维生——已进入生存博弈。</div>`;
   if (!menu.length) return '';
   const stock = state.dailyStock || 2;
   const report = state.marketStatus;
@@ -1052,6 +1073,9 @@ function restaurantHTML(){
 
 function hospitalHTML(){
   const menu = state.medicineMenu || [];
+  if ((state.facilities || {}).hospital === false)
+    return `<div class="menu-note" style="border-color:#f85149;color:#f85149">
+      🚫 医院已被管理员关闭。AI 无法购买药品，受伤只能靠击败对手掠夺其背包药品——已进入生存博弈。</div>`;
   if (!menu.length) return '';
   const stock = state.medStock || 2;
   const report = state.marketStatus;
@@ -1100,6 +1124,9 @@ const DUEL_RESULT_LABEL = {"死亡":"💀 有人阵亡", "逃跑":"🏳 一方�
 
 function weaponShopHTML(){
   const menu = state.weaponsMenu || [];
+  if ((state.facilities || {}).weapon === false)
+    return `<div class="menu-note" style="border-color:#f85149;color:#f85149">
+      🚫 武器库已被管理员关闭。AI 无法购买武器，只能从被击败的对手背包里掠夺武器——已进入生存博弈。</div>`;
   if (!menu.length) return '';
   const stock = state.weaponStock || 2;
   const report = state.marketStatus;
@@ -1629,7 +1656,12 @@ async function stepNext(){
 /* ---------- 模型 / API Key 配置 ---------- */
 async function openConfig(){
   document.getElementById("configModal").classList.add("open");
-  try { state.config = await fetchJSON("/api/config"); renderConfig(); }
+  try {
+    const [cfg, fac] = await Promise.all([fetchJSON("/api/config"), fetchJSON("/api/facilities")]);
+    state.config = cfg;
+    state.facilities = fac.facilities || fac;   // 兼容两种返回结构
+    renderConfig();
+  }
   catch(e){ document.getElementById("configBody").innerHTML =
     '<div class="empty">读取配置失败：' + esc(e.message) + '</div>'; }
 }
@@ -1659,6 +1691,14 @@ function renderConfig(){
     </div>
     <label class="cfg-switch"><input type="checkbox" id="cfg_mock" ${c.force_mock ? 'checked' : ''}>
       强制使用 Mock 随机占位（勾选后<b>忽略所有 Key</b>，一律不调用 API）</label>
+    <div class="cfg-note" style="margin-top:14px">
+      <b>🏛 设施与博弈模式</b>（管理员开关）：关闭某处文明设施后，AI 将无法购买对应服务，
+      并自动切换为「采集维生 + 结盟 / 背叛 / 攻击」的生存博弈。三处全部关闭即进入
+      <b>纯博弈模式</b>（无法购买食物 / 药品 / 武器，只能靠野菜与掠夺对手物资）。
+      <div id="facToggles" style="margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
+      <div id="facMode" style="margin-top:8px;font-weight:600"></div>
+      <div style="margin-top:6px"><button onclick="saveFacilities()">💾 保存设施开关</button></div>
+    </div>
     ${rows}
     <div class="cfg-note" style="margin-top:14px">
       <b>🔍 谁真的在调用 API？</b>（点击刷新可看每个角色实际走的是真实模型还是 Mock，失败会显示原因）
@@ -1667,6 +1707,56 @@ function renderConfig(){
     </div>`;
   loadLlmStatus();
   startLlmPoll();
+  renderFacToggles();
+}
+
+/* ---------- 设施开关（餐厅 / 医院 / 武器库） ---------- */
+const FAC_LABELS = {restaurant:"🍽 餐厅", hospital:"🏥 医院", weapon:"🗡 武器库"};
+function renderFacToggles(){
+  const box = document.getElementById("facToggles");
+  if (!box) return;
+  const f = state.facilities || {restaurant:true, hospital:true, weapon:true};
+  box.innerHTML = Object.keys(FAC_LABELS).map(k =>
+    `<label class="cfg-switch"><input type="checkbox" id="fac_${k}" ${f[k] ? 'checked' : ''}
+       onchange="updateFacMode()"> ${FAC_LABELS[k]}　<span class="cm">${f[k] ? '开放' : '已关闭'}</span></label>`
+  ).join("");
+  updateFacMode();
+}
+function updateFacMode(){
+  const el = document.getElementById("facMode");
+  if (!el) return;
+  const f = state.facilities || {restaurant:true, hospital:true, weapon:true};
+  const closed = Object.keys(FAC_LABELS).filter(k => !f[k]);
+  const saved = {restaurant:true, hospital:true, weapon:true};
+  ["restaurant","hospital","weapon"].forEach(k => {
+    const cb = document.getElementById("fac_" + k);
+    if (cb) saved[k] = cb.checked;
+  });
+  const openCount = Object.values(saved).filter(Boolean).length;
+  let txt, col;
+  if (openCount === 3){ txt = "当前模式：文明社会（设施全开）"; col = "var(--good)"; }
+  else if (openCount === 0){ txt = "当前模式：⚔ 纯博弈生存模式（设施全关，结盟/背叛/攻击）"; col = "var(--warn)"; }
+  else { txt = "当前模式：混合（已关闭 " + closed.map(k => FAC_LABELS[k]).join("、") + "）"; col = "var(--warn)"; }
+  el.innerHTML = `<span style="color:${col}">${txt}</span>`;
+}
+async function saveFacilities(){
+  const f = {};
+  ["restaurant","hospital","weapon"].forEach(k => {
+    const cb = document.getElementById("fac_" + k);
+    f[k] = cb ? cb.checked : true;
+  });
+  try {
+    const r = await fetchJSON("/api/facilities", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({facilities:f})});
+    state.facilities = r.facilities; state.gameMode = r.game_mode;
+    state.log = [`设施开关已保存：${Object.entries(r.facilities).map(([k,v])=>FAC_LABELS[k]+(v?'开':'关')).join('、')}（${r.game_mode==='survival'?'纯博弈模式':'文明社会'}）`, ...state.log].slice(0, 8);
+    renderFacToggles();
+    render();
+    alert("✅ 设施开关已保存并立即生效\n\n" +
+      Object.entries(r.facilities).map(([k,v])=>`${FAC_LABELS[k]}：${v?'开放':'关闭'}`).join("\n") +
+      `\n\n当前模式：${r.game_mode==='survival' ? '纯博弈生存模式' : '文明社会'}` +
+      (r.game_mode==='survival' ? "\n（AI 将无法购买食物/药品/武器，只能靠采集野菜与掠夺对手物资，核心玩法变为结盟/背叛/攻击）" : ""));
+  } catch(e){ alert("保存失败：" + e.message); }
 }
 
 /* 面板打开时每 3 秒刷新一次调用记录，边跑边能看见 API 真的被打到 */

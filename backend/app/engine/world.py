@@ -21,15 +21,15 @@ from .. import rules as ap_rules, saves
 from ..bus import bus
 from ..config import (
     BACKPACK_SLOTS, DAILY_STOCK, FOOD_PER_ROUND,
-    HP_LOSS_NO_FOOD, INIT_FOOD, INIT_GOLD_RANGE, INIT_HP, JOBS,
+    HP_LOSS_NO_FOOD, INIT_FOOD, INIT_GOLD, INIT_GOLD_RANGE, INIT_HP, JOBS,
     MAP_LANDMARKS, MAP_SIZE, MAX_FOOD, MAX_HP, MAX_ROUNDS, MED_DAILY_STOCK,
     OBSERVATION_HISTORY_ROUNDS, SEED, STACK_MAX, TICK_INTERVAL, WEAPON_DAILY_STOCK,
     WEAPON_MENU, is_force_mock, make_roster,
 )
 from ..db import (
-    Alliance, Base, Character, Event, Evaluation, Message, Round, engine as db_engine, init_db,
-    load_jobs, load_menu, load_medicine, load_roster, load_weapons,
-    save_roster,
+    Alliance, Base, Character, Evaluation, Event, Message, Round, engine as db_engine, init_db,
+    is_survival_mode, load_facilities, load_jobs, load_menu, load_medicine,
+    load_roster, load_weapons, save_roster,
 )
 from .actions import (execute_actions, process_jobs, settle_gather, settle_market,
                       settle_pure_duels)
@@ -122,7 +122,7 @@ class WorldEngine:
                 name=item["name"], camp=camp, model=model,
                 personality=item.get("personality") or {},
                 goals=item.get("goals") or [],
-                gold=self.rng.randint(*INIT_GOLD_RANGE),
+                gold=INIT_GOLD,
                 food=INIT_FOOD, hp=INIT_HP, status="alive", alive=True,
                 trust={}, notes=[], backpack=[], job={},
                 action_points=ap_rules.per_turn(), action_points_max=ap_rules.per_turn(),
@@ -197,6 +197,7 @@ class WorldEngine:
 
     # ---------- 观察构造（信息隔离核心）----------
     def _build_observation(self, character: Character, round_no: int) -> dict:
+        facs = load_facilities(self.session)
         since = max(1, round_no - OBSERVATION_HISTORY_ROUNDS)
         # 信息隔离：只看得到「发给我的」「全体广播」「我自己发出的」三类。
         # 别人之间的悄悄话 query 根本取不到，AI 无从捕获，也就无法据此推断对方底牌。
@@ -247,6 +248,7 @@ class WorldEngine:
         }
 
         # 市场：每道菜 / 每种药品附带每日限量与上回合抢购热度（客观信息）
+        # 若对应设施被管理员关闭，则不向 AI 暴露该菜单（与购买工具一同移除）。
         last_food, last_med = {}, {}
         if self.market_status:
             for d in self.market_status.get("dishes", []):
@@ -254,17 +256,19 @@ class WorldEngine:
             for d in self.market_status.get("medicines", []):
                 last_med[d["name"]] = d
         market = []
-        for m in load_menu(self.session):
-            lm = last_food.get(m["name"], {})
-            market.append(dict(m, daily_stock=int(m.get("stock") or DAILY_STOCK),
-                               last_demand=lm.get("demand", 0),
-                               last_top_bid=lm.get("top_bid", 0)))
+        if facs.get("restaurant", True):
+            for m in load_menu(self.session):
+                lm = last_food.get(m["name"], {})
+                market.append(dict(m, daily_stock=int(m.get("stock") or DAILY_STOCK),
+                                   last_demand=lm.get("demand", 0),
+                                   last_top_bid=lm.get("top_bid", 0)))
         hospital = []
-        for m in load_medicine(self.session):
-            lm = last_med.get(m["name"], {})
-            hospital.append(dict(m, daily_stock=int(m.get("stock") or MED_DAILY_STOCK),
-                                 last_demand=lm.get("demand", 0),
-                                 last_top_bid=lm.get("top_bid", 0)))
+        if facs.get("hospital", True):
+            for m in load_medicine(self.session):
+                lm = last_med.get(m["name"], {})
+                hospital.append(dict(m, daily_stock=int(m.get("stock") or MED_DAILY_STOCK),
+                                     last_demand=lm.get("demand", 0),
+                                     last_top_bid=lm.get("top_bid", 0)))
 
         # 武器库：价格 / 伤害各异，每日限量
         last_weapon = {}
@@ -272,11 +276,12 @@ class WorldEngine:
             for d in self.market_status.get("weapons", []):
                 last_weapon[d["name"]] = d
         weapons = []
-        for m in load_weapons(self.session):
-            lw = last_weapon.get(m["name"], {})
-            weapons.append(dict(m, daily_stock=int(m.get("stock") or WEAPON_DAILY_STOCK),
-                                last_demand=lw.get("demand", 0),
-                                last_top_bid=lw.get("top_bid", 0)))
+        if facs.get("weapon", True):
+            for m in load_weapons(self.session):
+                lw = last_weapon.get(m["name"], {})
+                weapons.append(dict(m, daily_stock=int(m.get("stock") or WEAPON_DAILY_STOCK),
+                                    last_demand=lw.get("demand", 0),
+                                    last_top_bid=lw.get("top_bid", 0)))
 
         # 规则只做客观陈述，不含任何策略建议
         rules = {
@@ -328,10 +333,37 @@ class WorldEngine:
                         "系统不提供任何预设决策路线或建议。",
         }
 
+        # 设施开关状态：关闭的设施既不在菜单里、也调不了对应购买工具。
+        closed = [name for name in ("restaurant", "hospital", "weapon")
+                  if not facs.get(name, True)]
+        if closed:
+            names_cn = {"restaurant": "餐厅", "hospital": "医院", "weapon": "武器库"}
+            rules["world_status"] = (
+                f"当前世界已有设施关闭：{', '.join(names_cn[n] for n in closed)}。"
+                f"关闭的设施无法购买（菜单与购买工具已移除），你只能通过现存途径获取资源："
+                f"食物靠 forage 采集野菜、武器与药品只能从被你击败/掠夺的对手背包里获得。"
+                f"你仍可用 attack / duel 直接夺取他人资源，并在击败对手时掠夺其背包全部物品。"
+            )
+        else:
+            rules["world_status"] = "当前世界设施全部正常开放（餐厅 / 医院 / 武器库均可购买）。"
+
+        game_mode = "survival" if is_survival_mode(facs) else "civilized"
+        if game_mode == "survival":
+            rules["survival"] = (
+                "★ 纯博弈生存模式已开启：餐厅 / 医院 / 武器库全部关闭，没有任何文明设施可以依赖。"
+                "你无法购买食物、药品或武器——食物只能靠每回合 forage 采集野菜（3~5 株，每株=1 饱食度），"
+                "武器与药品只能从被你击败的对手背包里掠夺。生存与称霸只靠三件事："
+                "① 结盟（propose_alliance）与沟通（speak 悄悄话/公开）积累信任；"
+                "② 背叛（撕毁结盟、抢先出手）攫取利益；"
+                "③ 攻击（attack / duel）削弱乃至淘汰对手并掠夺其物资。"
+                "这是一个零和博弈：资源有限、 heal 无门，谁先囤够野菜与武器、谁先瓦解对手联盟，谁就活到最后。"
+            )
+
         return {"round": round_no, "self": self_info, "inbox": inbox,
                 "leaderboard": leaderboard, "public_events": public_events,
                 "market": market, "hospital": hospital, "weapons": weapons,
                 "jobs": [dict(j) for j in load_jobs(self.session)],
+                "facilities": facs, "game_mode": game_mode,
                 "rules": rules}
 
     # ---------- 单回合 ----------
@@ -430,9 +462,18 @@ class WorldEngine:
         return r
 
     async def _turn(self, c: Character, r: int):
+        facs = load_facilities(self.session)
         obs = self._build_observation(c, r)
+        # 关闭的设施对应的购买工具从工具清单里移除，模型看不到也调不了
+        disabled = set()
+        if not facs.get("restaurant", True):
+            disabled.add("buy_food")
+        if not facs.get("hospital", True):
+            disabled.add("buy_medicine")
+        if not facs.get("weapon", True):
+            disabled.add("buy_weapon")
         # 每次决策重新构建工具清单，让模型看到的 AP 消耗与引擎实际扣点始终一致
-        return await self.agent.decide(c, obs, build_tool_specs())
+        return await self.agent.decide(c, obs, build_tool_specs(disabled=disabled))
 
     @staticmethod
     def _act_label(action: dict) -> str:
@@ -783,6 +824,8 @@ class WorldEngine:
             "live_count": count_live(chars),
             "alive_count": sum(1 for c in chars if c.alive),
             "total_chars": len(chars),
+            "facilities": load_facilities(self.session),
+            "game_mode": "survival" if is_survival_mode(load_facilities(self.session)) else "civilized",
             "characters": [self._char_payload(c, full=True) for c in chars],
             "evaluations": self._evaluations_payload(),
         }

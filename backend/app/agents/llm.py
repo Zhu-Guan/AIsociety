@@ -145,10 +145,21 @@ class MockLLM:
 
         # 中性动作池：只是随机权重，不含任何基于状态的策略判断
         # （购买类多放几份，让"限量争抢 / 决斗"在离线演示里也能自然涌现）
+        # 若某设施被管理员关闭，则移除其购买动作，并相应增加采集/攻击/结盟权重，
+        # 让离线 Mock 也自然进入"采集维生 + 结盟背叛攻击"的生存博弈节奏。
+        facs = observation.get("facilities") or {}
         kinds = ["speak", "speak", "speak", "transfer_gold", "propose_alliance",
-                 "attack", "forage", "start_job", "buy_food", "buy_food",
-                 "buy_medicine", "buy_medicine", "buy_weapon", "buy_weapon",
-                 "duel", "duel", "remember"]
+                 "attack", "forage", "start_job", "duel", "duel", "remember"]
+        if facs.get("restaurant", True) and menu:
+            kinds += ["buy_food", "buy_food"]
+        else:
+            kinds += ["forage", "forage", "attack", "propose_alliance"]
+        if facs.get("hospital", True) and meds:
+            kinds += ["buy_medicine", "buy_medicine"]
+        if facs.get("weapon", True) and weapons:
+            kinds += ["buy_weapon", "buy_weapon"]
+        else:
+            kinds += ["attack", "duel"]
         if food_names:
             kinds.append("eat")
         if med_names:
@@ -267,12 +278,36 @@ class OpenAICompatClient:
 
     async def decide(self, character: Character, observation: Dict, tools: List) -> Decision:
         # 只陈述客观规则，不给任何策略建议；决策完全交给模型
+        # 设施状态 / 博弈模式：关闭的文明设施从观察里移除，这里再把"世界现状"明确告知模型，
+        # 让真实模型理解为何买不到食物/药品/武器，从而切换为结盟-背叛-攻击的生存博弈。
+        facs = observation.get("facilities") or {}
+        game_mode = observation.get("game_mode") or "civilized"
+        names_cn = {"restaurant": "餐厅", "hospital": "医院", "weapon": "武器库"}
+        closed = [names_cn[n] for n in ("restaurant", "hospital", "weapon")
+                  if not facs.get(n, True)]
+        if closed:
+            mode_note = (
+                f"\n【世界现状】当前已有设施关闭：{', '.join(closed)}。"
+                f"你无法购买食物/药品/武器（对应工具已禁用）。食物只能靠 forage 采集野菜，"
+                f"武器与药品只能从被你击败的对手背包掠夺；attack / duel 可直接夺取并掠夺他人物资。"
+            )
+            if game_mode == "survival":
+                mode_note += (
+                    "\n【纯博弈生存模式】餐厅/医院/武器库全部关闭，没有任何文明设施可依赖。"
+                    "生存与称霸只靠三件事：① 结盟与沟通积累信任；② 背叛撕盟攫取利益；"
+                    "③ 攻击削弱乃至淘汰对手并掠夺其物资。资源有限、heal 无门，这是零和博弈——"
+                    "谁先囤够野菜与武器、谁先瓦解对手联盟，谁就活到最后。"
+                )
+        else:
+            mode_note = "\n【世界现状】餐厅 / 医院 / 武器库全部正常开放，可正常购买食物、药品与武器。"
+
         system = (
             f"你是虚拟世界中的 AI 角色 {character.name}，属于 {character.camp} 阵营，"
             f"使用模型 {character.model}。\n"
             f"性格：野心 {character.personality.get('ambition')}，风险偏好 {character.personality.get('risk')}，"
             f"合作倾向 {character.personality.get('cooperation')}。\n"
             f"目标：{', '.join(character.goals)}。\n"
+            f"{mode_note}\n"
             f"规则：你只能观察到提供给你的信息；你「说」的话不会改变世界，只有调用工具才会；"
             f"转账必须经系统校验；你可以欺骗别人，别人也能欺骗你。\n"
             f"说话与信息隔离（重要）：你回复正文里写的文字**只有你自己能看到**，相当于心里话；"

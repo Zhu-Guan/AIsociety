@@ -9,7 +9,8 @@ from . import rules as ap_rules, saves
 from .bus import bus
 from .db import (
     Alliance, Character, Event, Message, Round, SessionLocal, clear_roster, fill_stock,
-    load_roster, save_roster,
+    DEFAULT_FACILITIES, is_survival_mode, load_facilities, load_roster,
+    save_facilities, save_roster,
 )
 
 
@@ -731,6 +732,35 @@ def register_routes(app: FastAPI) -> None:
             await bus.publish({"type": "state", **eng().state_summary()})
         return {"ok": True, "config": _config_snapshot(),
                 "msg": "已保存并立即生效；重启服务后依然有效（配置保存在 backend/.env）"}
+
+    # ---------- 设施开关（管理员可关闭餐厅 / 医院 / 武器库，关闭后 AI 进入纯博弈生存模式）----------
+    @app.get("/api/facilities")
+    async def get_facilities():
+        s = SessionLocal()
+        try:
+            f = load_facilities(s)
+        finally:
+            s.close()
+        return {"facilities": f, "defaults": dict(DEFAULT_FACILITIES),
+                "game_mode": "survival" if is_survival_mode(f) else "civilized"}
+
+    @app.post("/api/facilities")
+    async def update_facilities(request: Request):
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        facs = data.get("facilities") if isinstance(data, dict) else None
+        s = SessionLocal()
+        try:
+            save_facilities(s, facs or {})
+            f = load_facilities(s)
+        finally:
+            s.close()
+        # 广播最新状态，前端地图/面板/模式指示实时更新
+        await bus.publish({"type": "state", **eng().state_summary()})
+        return {"ok": True, "facilities": f,
+                "game_mode": "survival" if is_survival_mode(f) else "civilized"}
 
     @app.get("/api/menu/defaults")
     async def get_menu_defaults():
