@@ -38,6 +38,22 @@ def _find(session: Session, name: str) -> Character | None:
     return session.query(Character).filter_by(name=name).first()
 
 
+# ---------------- 行动点（AP）：小数分度下的浮点安全扣减 ----------------
+_AP_EPS = 1e-9
+
+
+def _ap_enough(actor: Character, cost: float) -> bool:
+    """AP 是否够用。小数相减会产生 0.6-0.2=0.39999999999999997，
+    若直接比较会把「正好够」误判成不足，故加一个极小容差。"""
+    return float(actor.action_points or 0) + _AP_EPS >= float(cost)
+
+
+def _spend_ap(actor: Character, cost: float) -> None:
+    """扣 AP 并吸附回 0.2 档位，避免逐次扣减累积出 1.2000000000000002 这类脏值。"""
+    left = max(0.0, float(actor.action_points or 0) - float(cost))
+    actor.action_points = rules.snap_ap(left)
+
+
 # speak 的听众归一：模型可能写 'all' / '全体' / 角色名 / 'self' / 自己的名字，这里统一解析
 _ALL_ALIASES = {"all", "全体", "所有人", "大家", "公开", "全世界", "world", "everyone"}
 _SELF_ALIASES = {"self", "me", "自己", "我", "独白", "自言自语", "内心"}
@@ -404,8 +420,8 @@ def _register_intent(session: Session, actor: Character, args: dict, kind: str,
     # 选择决斗方式的额外消耗也走「当前规则」，用户改了值这里立刻跟着变
     extra = rules.duel_ap_cost()
     if mode == "duel":
-        if actor.action_points >= extra:
-            actor.action_points -= extra
+        if _ap_enough(actor, extra):
+            _spend_ap(actor, extra)
         else:
             mode = "bid"
             feedback.append(f"【系统】行动点不足：决斗方式需额外 {extra} 行动点，本次已自动改为竞价方式。")
@@ -449,11 +465,11 @@ def execute_actions(session: Session, actor: Character, actions: List[Dict],
             continue
         # ---- 行动点校验：不足则取消本次行动 ----
         cost = rules.ap_cost(name)
-        if actor.action_points < cost:
+        if not _ap_enough(actor, cost):
             feedback.append(
                 f"【系统】行动点不足：{name} 需 {cost} 点，你仅剩 {actor.action_points} 点，本次行动被取消。")
             continue
-        actor.action_points -= cost
+        _spend_ap(actor, cost)
 
         # ---- 自然语言消息（不改变状态，仅记录）----
         if name == T_SPEAK:
@@ -795,7 +811,7 @@ def process_jobs(session: Session, round_no: int) -> List[Dict]:
         job = dict(c.job or {})
         if not job or int(job.get("remaining", 0)) <= 0:
             continue
-        c.action_points = max(0, c.action_points - daily_ap)
+        _spend_ap(c, daily_ap)
         wage = int(job.get("daily_wage", 0))
         fc = int(job.get("food_cost", 0))
         c.gold += wage

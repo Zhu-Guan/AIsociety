@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from typing import Dict
 
 from . import db
@@ -49,10 +50,37 @@ DEFAULT_RULES: Dict = {
     "costs": dict(DEFAULT_COSTS),
 }
 
-# 允许的范围：消耗可以为 0（免费动作）；每回合满 AP 至少 1，否则谁都动不了。
+# AP 数值的最小分度：所有消耗/回满值都是 0.2 的整数倍（0 / 0.2 / 0.4 / 1.6 …）。
+AP_STEP = 0.2
+
+# 允许的范围：消耗可以为 0（免费动作）；每回合满 AP 下限取一个分度（0.2），
+# 太小会导致角色动不了，由使用者自行权衡。上限 20 是 0.2 的整数倍，吸附后不会越界。
 _COST_MIN, _COST_MAX = 0, 20
-_PER_TURN_MIN, _PER_TURN_MAX = 1, 20
+_PER_TURN_MIN, _PER_TURN_MAX = AP_STEP, 20
 _SCALAR_KEYS = ("per_turn", "duel_ap_cost", "job_ap_per_day")
+
+
+def snap_ap(value) -> float:
+    """把任意数值吸附到最近的 0.2 档位，消除浮点噪声（0.30000000000000004 → 0.4 的最近档）。
+
+    前端输入框用 step=0.2 只能点出合法档位，但仍可能手输 0.37 这类值；
+    与其报「保存失败」让用户猜，不如统一吸附，前后端口径完全一致。
+    """
+    n = float(value)
+    # +1e-9 抵消 0.3/0.2=1.4999999999999998 一类二进制误差，保证四舍五入稳定
+    steps = math.floor(n / AP_STEP + 0.5 + 1e-9)
+    return round(steps * AP_STEP, 4)
+
+
+def ap_step() -> float:
+    return AP_STEP
+
+
+def bounds() -> dict:
+    """AP 编辑器的合法范围与分度，供 API 下发前端（前端不硬编码）。"""
+    return {"cost": [_COST_MIN, _COST_MAX],
+            "per_turn": [_PER_TURN_MIN, _PER_TURN_MAX],
+            "step": AP_STEP}
 
 _RULES: Dict = copy.deepcopy(DEFAULT_RULES)
 
@@ -113,9 +141,9 @@ def ap_summary_text() -> str:
 
 # ---------------- 校验与写入 ----------------
 def _as_number(value, label: str, lo: float, hi: float) -> float:
-    """接受 int / float / 数字字符串（含小数），校验落在 [lo, hi] 内，返回 float。"""
+    """接受 int / float / 数字字符串（含小数），吸附到 0.2 档位并校验 [lo, hi]，返回 float。"""
     if isinstance(value, bool):
-        raise ValueError(f"{label} 必须是 {lo}~{hi} 的数字")
+        raise ValueError(f"{label} 必须是数字（按 {AP_STEP} 递进，如 0.2 / 0.4 / 1.6）")
     try:
         if isinstance(value, (int, float)):
             n = float(value)
@@ -124,10 +152,10 @@ def _as_number(value, label: str, lo: float, hi: float) -> float:
         else:
             raise ValueError()
     except (ValueError, TypeError):
-        raise ValueError(f"{label} 必须是 {lo}~{hi} 的数字（可含小数，如 0.5）")
-    n = round(n, 4)  # 去掉浮点误差产生的 0.30000000000000004 之类脏值
+        raise ValueError(f"{label} 必须是数字（按 {AP_STEP} 递进，如 0.2 / 0.4 / 1.6）")
+    n = snap_ap(n)  # 同时完成 0.2 分度吸附与浮点噪声清理
     if n < lo or n > hi:
-        raise ValueError(f"{label} 必须在 {lo}~{hi} 之间")
+        raise ValueError(f"{label} 必须在 {lo}~{hi} 之间（按 {AP_STEP} 递进，如 0.2 / 0.4 / 1.6）")
     return n
 
 
@@ -150,6 +178,15 @@ def _sanitize(patch: dict, base: dict | None = None) -> dict:
                 continue  # 忽略未知工具，避免把垃圾写进规则
             merged[tool] = _as_number(val, f"消耗·{tool}", _COST_MIN, _COST_MAX)
         out["costs"] = merged
+    # base 带过来的历史值也统一吸附（旧存档可能存过 2.5 这类非 0.2 档位的数），
+    # 保证「界面显示 / 引擎扣点 / 模型提示」看到的永远是同一套分度值。
+    for key in _SCALAR_KEYS:
+        lo, hi = (_PER_TURN_MIN, _PER_TURN_MAX) if key == "per_turn" else (_COST_MIN, _COST_MAX)
+        out[key] = min(hi, max(lo, snap_ap(out.get(key, lo))))
+    out["costs"] = {
+        t: min(_COST_MAX, max(_COST_MIN, snap_ap(v)))
+        for t, v in (out.get("costs") or {}).items() if t in DEFAULT_COSTS
+    }
     return out
 
 
@@ -197,7 +234,8 @@ def _sync_characters(session) -> None:
     cap = per_turn()
     for c in rows:
         c.action_points_max = cap
-        c.action_points = min(float(c.action_points or 0), cap)
+        # 当前 AP 也吸附到 0.2 档位，清掉旧存档可能残留的脏小数
+        c.action_points = min(snap_ap(c.action_points or 0), cap)
     session.commit()
 
 

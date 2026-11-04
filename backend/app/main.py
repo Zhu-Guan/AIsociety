@@ -20,6 +20,21 @@ log = logging.getLogger("world.main")
 async def lifespan(app: FastAPI):
     init_db()
 
+    # 0) 规则保活：AP 消耗表 / 本局设置是「全局调参」，只写进活跃库 KV，
+    #    要等下一回合 archive 才会落进存档文件。而下面第 1 步会用存档文件整库覆盖
+    #    活跃库——用户刚调好、还没跑回合就重启时，规则会被旧存档静默回滚。
+    #    因此覆盖前先暂存这两条 KV，恢复后原样写回（不改动任何局内状态）。
+    from .db import KV
+    _keep: dict = {}
+    _boot = SessionLocal()
+    try:
+        for _k in ("rules:ap", "rules:game"):
+            _row = _boot.get(KV, _k)
+            if _row is not None and _row.value:
+                _keep[_k] = _row.value
+    finally:
+        _boot.close()
+
     # 1) 恢复「上次没玩完的那一局」：把它的存档文件复制回活跃库。
     #    每回合都会自动归档，所以存档文件＝最后一次落盘的世界，复制回来即可原样继续。
     sid = saves.active_id()
@@ -33,6 +48,11 @@ async def lifespan(app: FastAPI):
             log.warning("[saves] 恢复存档失败 %s：%s", sid, ex)
 
     session = SessionLocal()
+    # 把第 0 步暂存的用户调参写回，抵消存档覆盖造成的回滚；随后统一按 0.2 分度归一化
+    if _keep:
+        for _k, _v in _keep.items():
+            session.merge(KV(key=_k, value=_v))
+        session.commit()
     # 恢复上次调好的行动点规则与游戏设置（均随存档存在活跃库 KV 里，必须在存档复制回来之后读）
     ap_rules.load_rules(session)
     ap_rules.load_game_settings(session)

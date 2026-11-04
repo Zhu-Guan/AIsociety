@@ -300,13 +300,13 @@ def register_routes(app: FastAPI) -> None:
         ]
         return {"per_turn": ap_rules.per_turn(), "duel_ap_cost": extra,
                 "job_ap_per_day": ap_rules.job_ap_per_day(), "costs": costs,
-                "editable": True}
+                "bounds": ap_rules.bounds(), "editable": True}
 
     @app.get("/api/ap_rules")
     async def get_ap_rules():
         """可编辑的规则原值 + 内置默认值 + 合法范围（供弹窗与「恢复默认」使用）。"""
         return {"rules": ap_rules.get_rules(), "defaults": ap_rules.defaults(),
-                "bounds": {"cost": [0, 20], "per_turn": [1, 20]}}
+                "bounds": ap_rules.bounds()}
 
     @app.post("/api/ap_rules")
     async def update_ap_rules(request: Request):
@@ -974,6 +974,7 @@ def register_routes(app: FastAPI) -> None:
     # ---------- 页面：首页 / 游玩（仪表盘）/ 回放 ----------
     # 项目用 StaticFiles 挂在 "/"，这里在挂载之前注册三个入口，优先级更高。
     _STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+    # 禁用缓存由 main.py 的全局 no_cache_html 中间件统一处理，此处不重复设置响应头。
 
     @app.get("/", include_in_schema=False)
     async def page_home():

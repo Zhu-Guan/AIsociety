@@ -1191,6 +1191,17 @@ function apHTML(){
 
 /* ---------- 行动点规则编辑（每回合满 AP + 逐项消耗）---------- */
 let apDraft = null;
+// 分度由后端 /api/ap_costs 下发，这里只留兜底值，避免前后端口径漂移
+const AP_STEP_FALLBACK = 0.2;
+function apStep(){ return Number((apDraft && apDraft.bounds && apDraft.bounds.step) || AP_STEP_FALLBACK); }
+function apBounds(){ return (apDraft && apDraft.bounds) || {cost:[0,20], per_turn:[0.2,20], step:AP_STEP_FALLBACK}; }
+function snapAP(v){
+  const n = Number(v);
+  if (!isFinite(n)) return 0;
+  const step = apStep() || AP_STEP_FALLBACK;
+  // +1e-9 抵消 0.3/0.2 的二进制误差，与后端 snap_ap 保持同一套四舍五入
+  return Math.round(Math.floor(n / step + 0.5 + 1e-9) * step * 10000) / 10000;
+}
 async function loadApCosts(){
   try {
     state.apCosts = await fetchJSON("/api/ap_costs");
@@ -1204,7 +1215,8 @@ async function openApRules(){
   try {
     const d = await fetchJSON("/api/ap_costs");
     apDraft = {per_turn:d.per_turn, duel_ap_cost:d.duel_ap_cost,
-               job_ap_per_day:d.job_ap_per_day, costs:(d.costs || []).filter(x => x.kind === "tool")};
+               job_ap_per_day:d.job_ap_per_day, bounds:d.bounds,
+               costs:(d.costs || []).filter(x => x.kind === "tool")};
     renderApRules();
     document.getElementById("apModal").classList.add("open");
   } catch(e){ alert("读取行动点规则失败：" + e.message); }
@@ -1254,17 +1266,23 @@ async function exportLog(){
 function renderApRules(){
   const body = document.getElementById("apBody");
   if (!body || !apDraft) return;
+  const b = apBounds(), step = apStep();
+  const cMin = b.cost[0], cMax = b.cost[1], pMin = b.per_turn[0], pMax = b.per_turn[1];
+  // 上下箭头按 0.2 递进；onchange 把手输的非档位值（如 0.37）吸附到最近档位，
+  // 让用户当场看到结果，而不是等保存时被后端拒绝。
+  const snapOnChange = 'onchange="this.value=snapAP(this.value)"';
   const rows = apDraft.costs.map(x => `
     <tr class="k-${esc(x.kind)}"><td>${esc(x.name)}</td><td class="code">${esc(x.tool)}</td>
-      <td><input class="ap-num" id="apc_${esc(x.tool)}" type="number" min="0" max="20" step="any" value="${Number(x.ap)}"></td>
+      <td><input class="ap-num" id="apc_${esc(x.tool)}" type="number" min="${cMin}" max="${cMax}" step="${step}" ${snapOnChange} value="${snapAP(x.ap)}"></td>
       <td class="note">${esc(x.note)}</td></tr>`).join("");
   body.innerHTML = `
     <div class="ap-top">
-      <label>每回合回满 <input class="ap-num" id="ap_per_turn" type="number" min="0.5" max="20" step="any" value="${Number(apDraft.per_turn)}"></label>
-      <label>决斗附加 <input class="ap-num" id="ap_duel" type="number" min="0" max="20" step="any" value="${Number(apDraft.duel_ap_cost)}"></label>
-      <label>工作每日 <input class="ap-num" id="ap_job" type="number" min="0" max="20" step="any" value="${Number(apDraft.job_ap_per_day)}"></label>
+      <label>每回合回满 <input class="ap-num" id="ap_per_turn" type="number" min="${pMin}" max="${pMax}" step="${step}" ${snapOnChange} value="${snapAP(apDraft.per_turn)}"></label>
+      <label>决斗附加 <input class="ap-num" id="ap_duel" type="number" min="${cMin}" max="${cMax}" step="${step}" ${snapOnChange} value="${snapAP(apDraft.duel_ap_cost)}"></label>
+      <label>工作每日 <input class="ap-num" id="ap_job" type="number" min="${cMin}" max="${cMax}" step="${step}" ${snapOnChange} value="${snapAP(apDraft.job_ap_per_day)}"></label>
     </div>
-    <div class="ap-hint">所有数值取 0–20（可填小数，如 0.5 / 1.5）；每回合回满至少 0.5，填 0 = 该动作免费。
+    <div class="ap-hint">数值按 <b>${step}</b> 递进（0 / ${step} / ${step * 2} / … ，如 1.6、2.4）；
+      也可手动输入，失焦或保存时会自动吸附到最近的 ${step} 档位。范围 0–${cMax}，每回合回满至少 ${pMin}，填 0 = 该动作免费。
       回复正文是独白、固定不扣点。保存后引擎扣点、模型收到的工具描述与系统提示会一起更新。</div>
     <table class="ap-edit-tbl"><thead><tr><th>动作</th><th>工具 / 来源</th><th>AP</th><th>说明</th></tr></thead>
       <tbody>${rows}</tbody></table>`;
@@ -1276,6 +1294,7 @@ async function resetApRules(){
       per_turn: def.per_turn ?? 4,
       duel_ap_cost: def.duel_ap_cost ?? 1,
       job_ap_per_day: def.job_ap_per_day ?? 2,
+      bounds: apDraft.bounds,
       costs: apDraft.costs.map(x => ({...x, ap: (def.costs && def.costs[x.tool] !== undefined)
         ? def.costs[x.tool] : x.ap}))
     };
@@ -1284,21 +1303,29 @@ async function resetApRules(){
 }
 async function saveApRules(){
   if (!apDraft) return;
+  const b = apBounds(), step = apStep();
+  const [cMin, cMax] = b.cost, [pMin, pMax] = b.per_turn;
+  // 统一吸附：手输 0.37 会被规整成 0.4，与后端 snap_ap 口径一致，不会再「保存失败」
   const num = (id) => {
     const el = document.getElementById(id);
     if (!el) return null;
     const v = parseFloat(el.value);
-    return isNaN(v) ? 0 : v;   // 空值按 0 处理（0 = 免费动作）
+    return snapAP(isNaN(v) ? 0 : v);   // 空值按 0 处理（0 = 免费动作）
+  };
+  const rangeText = `按 ${step} 递进（0 / ${step} / ${step * 2} / …）`;
+  const chk = (v, label, lo, hi) => {
+    if (v === null || v < lo || v > hi){
+      alert(`「${label}」必须在 ${lo}–${hi} 之间，${rangeText}`); return false;
+    }
+    return true;
   };
   const pt = num("ap_per_turn"), du = num("ap_duel"), jb = num("ap_job");
-  if (pt === null || pt < 0.5 || pt > 20){ alert("每回合满行动点必须是 0.5–20 的数字（可含小数，如 2.5）"); return; }
-  for (const [v, label] of [[du, "决斗附加"], [jb, "工作每日"]]){
-    if (v === null || v < 0 || v > 20){ alert(`「${label}」必须是 0–20 的数字（可含小数）`); return; }
-  }
+  if (!chk(pt, "每回合满行动点", pMin, pMax)) return;
+  if (!chk(du, "决斗附加", cMin, cMax) || !chk(jb, "工作每日", cMin, cMax)) return;
   const patch = {per_turn:pt, duel_ap_cost:du, job_ap_per_day:jb, costs:{}};
   for (const x of apDraft.costs){
     const v = num("apc_" + x.tool);
-    if (v === null || v < 0 || v > 20){ alert(`「${x.name}」必须是 0–20 的数字（可含小数）`); return; }
+    if (!chk(v, x.name, cMin, cMax)) return;
     patch.costs[x.tool] = v;
   }
   try {
