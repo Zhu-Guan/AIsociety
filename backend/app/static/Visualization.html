@@ -139,6 +139,24 @@ const api = async path => {
   return r.json();
 };
 const byName = name => agents.find(a=>a.name===name);
+function spawnPoint(i,n) {
+  const cols=8, col=i%cols, row=Math.floor(i/cols);
+  return {x:165+col*135,y:80+row*560};
+}
+const occupied = new Map();
+function spreadDestination(a, b, groupIndex=0, groupSize=1) {
+  const key=b.name;
+  if(!occupied.has(key)) occupied.set(key,new Map());
+  const slots=occupied.get(key);
+  if(!slots.has(a.name)) slots.set(a.name,slots.size);
+  const slot=slots.get(a.name);
+  // A stable multi-ring formation avoids piling up at the plaza entrance.
+  const angle=(slot*2.399963229728653)+Math.PI/4;
+  const radius=65+35*Math.sqrt(slot);
+  const x=b.x+Math.cos(angle)*radius;
+  const y=b.y+Math.sin(angle)*radius;
+  moveTo(a,x,y);
+}
 const spots = {
   "工作":3,"打工":3,"采集":2,"森林":2,"食物":0,"吃":0,
   "购买":0,"治疗":1,"医院":1,"武器":4,"竞价":4,"决斗":5,"战争":5,"攻击":5
@@ -157,10 +175,9 @@ function playEvent(e) {
   el("eventLabel").textContent="第 "+replay.rounds[roundIndex].round+" 回合 · "+title;
   const spot=Object.keys(spots).find(k=>(type+" "+title).includes(k));
   const b=buildings[spots[spot] ?? 5];
-  actors.forEach((a,i)=>moveTo(a,b.x+(i-(actors.length-1)/2)*38,b.y+65));
-  if(/淘汰|死亡/.test(type+" "+title)) {
-    actors.forEach(a=>{a.pendingDeath=true;});
-  }
+  actors.filter(a=>a.alive).forEach((a,i)=>spreadDestination(a,b,i,actors.length));
+  // Death is determined by the recorded snapshot, not by event participants.
+  // An elimination event may mention both winner and loser.
 }
 function applySnapshot(rd) {
   if(!Array.isArray(rd.snapshot)) return;
@@ -168,17 +185,19 @@ function applySnapshot(rd) {
     const a=byName(item.name);
     if(!a) continue;
     a.gold=item.gold; a.hp=item.hp;
-    if(item.alive===false || item.status==="dead" || item.status==="死亡" || (typeof item.hp==="number" && item.hp<=0)) a.alive=false;
+    a.alive = !(item.alive===false || (item.status && item.status!=="alive" && item.status!=="存活") || (typeof item.hp==="number" && item.hp<=0));
   }
 }
 function showRound(index) {
   if(!replay) return;
   roundIndex=Math.max(0,Math.min(index,replay.rounds.length-1));
   eventIndex=0;
-  agents.forEach(a=>{a.pendingDeath=false;});
+  occupied.clear();
   // 跳转回合时，从第一回合依次应用快照，避免倒退后仍保持死亡状态。
   agents.forEach(a=>{a.alive=true;});
   for(let i=0;i<roundIndex;i++) applySnapshot(replay.rounds[i]);
+  // Jumping forward/backward should not leave survivors stacked at an old event site.
+  agents.forEach((a,i)=>{const p=spawnPoint(i,agents.length);a.x=a.tx=p.x;a.y=a.ty=p.y;});
   const rd=replay.rounds[roundIndex];
   el("roundLabel").textContent="回合 "+rd.round+" / "+replay.rounds[replay.rounds.length-1].round;
   el("eventLabel").textContent="第 "+rd.round+" 回合 · "+(rd.events?.length||0)+" 条事件";
@@ -191,7 +210,7 @@ function tickReplay() {
     playEvent(rd.events[eventIndex++]);
   } else {
     applySnapshot(rd);
-    agents.forEach(a=>{if(a.pendingDeath)a.alive=false;});
+
     if(roundIndex===replay.rounds.length-1) {
       running=false;el("toggle").textContent="▶ 重播";
       el("eventLabel").textContent="回放结束 · "+(replay.winner?.name||replay.winner||"请查看结果");
@@ -224,8 +243,8 @@ el("loadReplay").onclick=async()=>{
     const names=meta.characters||[];
     const existing=new Map(agents.map(a=>[a.name,a]));
     agents=names.map((c,i)=>{
-      const angle=i*2*Math.PI/Math.max(names.length,1),x=640+Math.cos(angle)*175,y=365+Math.sin(angle)*175;
-      return {...(existing.get(c.name)||{x,y,tx:x,ty:y,speed:2.8}),name:c.name,camp:c.camp,
+      const {x,y}=spawnPoint(i,names.length);
+      return {...(existing.get(c.name)||{}),x,y,tx:x,ty:y,name:c.name,camp:c.camp,
         color:campColors[c.camp]||"#cbd5e1",alive:true,speed:2.8};
     });
     showRound(0);
@@ -272,7 +291,11 @@ function drawAgent(a) {
   ctx.fillStyle = "#fff";
   ctx.font = "12px Arial";
   ctx.textAlign = "center";
-  ctx.fillText(a.name,a.x,a.y-21);
+  const living=agents.filter(v=>v.alive);
+  const nearby=living.filter(v=>v!==a && Math.hypot(v.x-a.x,v.y-a.y)<68);
+  const rank=nearby.filter(v=>v.name<a.name).length;
+  const labelY=a.y-21-rank*15;
+  ctx.fillText(a.name,a.x,labelY);
 }
 
 function drawWorld() {
