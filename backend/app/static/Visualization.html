@@ -50,7 +50,7 @@
 <div class="stage">
   <canvas id="game" width="1280" height="720"></canvas>
 </div>
-<p>16 AI Agents · Visualization Prototype</p>
+<p id="agentCount">正在读取后端角色…</p>
 
 <script>
 const canvas = document.getElementById("game");
@@ -66,32 +66,68 @@ const buildings = [
   {name:"🏛️ 广场",x:640,y:365,color:"#475569"}
 ];
 
-const camps = [
-  ["GPT",3,"#10b981"],
-  ["DeepSeek",3,"#3b82f6"],
-  ["Kimi",3,"#f97316"],
-  ["Qwen",3,"#a855f7"],
-  ["Claude",2,"#ef4444"],
-  ["Gemini",2,"#06b6d4"]
-];
-
+const campColors = {
+  GPT:"#10b981", DeepSeek:"#3b82f6", Kimi:"#f97316",
+  Qwen:"#a855f7", Claude:"#ef4444", Gemini:"#06b6d4"
+};
 let agents = [];
-let id = 0;
-for (const [camp,count,color] of camps) {
-  for (let i=1;i<=count;i++) {
-    const angle = id * Math.PI * 2 / 16;
+let rosterError = "";
+
+async function loadAgents() {
+  const response = await fetch("/api/roster", {cache:"no-store"});
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  const data = await response.json();
+  if (!Array.isArray(data.current)) throw new Error("角色列表格式不正确");
+  const count = data.current.length;
+  agents = data.current.map((character,index) => {
+    const angle = index * Math.PI * 2 / Math.max(count,1);
     const x = 640 + Math.cos(angle)*175;
     const y = 365 + Math.sin(angle)*175;
-    agents.push({
-      name:camp+"-"+String(i).padStart(2,"0"),
-      x,y,
-      tx:x,ty:y,
-      color,
-      speed:1.1 + (id%4)*0.2
+    return {
+      name:character.name, camp:character.camp,
+      alive:character.alive !== false,
+      x,y,tx:x,ty:y,
+      color:campColors[character.camp] || "#cbd5e1",
+      speed:1.1 + (index%4)*0.2
+    };
+  });
+  document.getElementById("agentCount").textContent =
+    count + " AI Agents · Live roster · Movement demo";
+  rosterError = "";
+}
+
+async function refreshRoster() {
+  try {
+    const response = await fetch("/api/roster", {cache:"no-store"});
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const data = await response.json();
+    if (!Array.isArray(data.current)) throw new Error("角色列表格式不正确");
+    const byName = new Map(agents.map(a=>[a.name,a]));
+    const count = data.current.length;
+    agents = data.current.map((character,index) => {
+      const existing = byName.get(character.name);
+      const angle = index * Math.PI * 2 / Math.max(count,1);
+      const x = 640 + Math.cos(angle)*175;
+      const y = 365 + Math.sin(angle)*175;
+      return {
+        ...(existing || {x,y,tx:x,ty:y,speed:1.1+(index%4)*0.2}),
+        name:character.name, camp:character.camp,
+        alive:character.alive !== false,
+        color:campColors[character.camp] || "#cbd5e1"
+      };
     });
-    id++;
+    document.getElementById("agentCount").textContent =
+      count + " AI Agents · Live roster · Movement demo";
+    rosterError = "";
+  } catch(error) {
+    rosterError = error.message;
+    document.getElementById("agentCount").textContent =
+      "读取后端失败：" + rosterError;
+    console.error("读取角色失败",error);
   }
 }
+refreshRoster();
+setInterval(refreshRoster,5000);
 
 let running = true;
 document.getElementById("toggle").onclick = () => {
@@ -115,6 +151,7 @@ function drawBuilding(b) {
 }
 
 function drawAgent(a) {
+  if (!a.alive) return;
   ctx.beginPath();
   ctx.arc(a.x,a.y,13,0,Math.PI*2);
   ctx.fillStyle = a.color;
@@ -168,6 +205,7 @@ function drawWorld() {
 
 function updateAgents() {
   for(const a of agents) {
+    if (!a.alive) continue;
     const dx = a.tx-a.x;
     const dy = a.ty-a.y;
     const dist = Math.hypot(dx,dy);
