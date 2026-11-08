@@ -139,6 +139,24 @@ def ap_summary_text() -> str:
     )
 
 
+def ap_summary_text_en() -> str:
+    """英文版 AP 规则说明（WORLD_LANG=en 时下发模型与写入日志）。"""
+    by: Dict[float, list] = {}
+    for name, cost in _RULES["costs"].items():
+        by.setdefault(round(float(cost), 2), []).append(name)
+    parts = []
+    for cost, names in sorted(by.items()):
+        parts.append(f"{'/'.join(names)}: " + ("free" if cost == 0 else f"{_fmt_number(cost)} AP each"))
+    return (
+        f"{_fmt_number(per_turn())} AP refilled every round, spent only when you call a tool — "
+        + "; ".join(parts)
+        + f"; choosing mode=duel while bidding, or starting a duel, costs an extra "
+          f"{_fmt_number(duel_ap_cost())} AP (automatically downgraded to bidding if AP is short); "
+          f"each working day automatically costs {_fmt_number(job_ap_per_day())} AP; "
+          "natural-language speech costs no AP."
+    )
+
+
 # ---------------- 校验与写入 ----------------
 def _as_number(value, label: str, lo: float, hi: float) -> float:
     """接受 int / float / 数字字符串（含小数），吸附到 0.2 档位并校验 [lo, hi]，返回 float。"""

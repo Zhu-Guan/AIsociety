@@ -1,6 +1,6 @@
 # AI 虚拟社会模拟系统
 
-一个本地全栈应用：用 Python 搭本地服务器，让 **16 个由不同大语言模型驱动的 AI 角色**在一个虚拟世界里**自主**生活、交流、竞争。
+一个本地全栈应用：用 Python 搭本地服务器，让 **18 个由不同大语言模型驱动的 AI 角色**在一个虚拟世界里**自主**生活、交流、竞争。
 AI 负责思考与决策，Python 负责世界规则与执行，日志系统记录发生的一切。无手动操控、无预设剧情，行为完全涌现。
 
 ## 快速开始
@@ -79,7 +79,7 @@ python run.py
 
 ## 接入真实多阵营大模型
 
-系统已内置 **OpenAI 兼容接口适配器**（GPT / DeepSeek / Kimi / Qwen / Gemini 等通用）。
+系统已内置 **OpenAI 兼容接口适配器**（GPT / DeepSeek / Kimi / Qwen / Claude / Gemini / 豆包 等通用）。
 两种接法，可混用：
 
 **① 角色级（推荐）**：左侧点开角色 →「🔑 角色 API 接入」填 **模型 / Base URL / API Key**
@@ -92,6 +92,7 @@ export OPENAI_API_KEY=sk-xxx
 export DEEPSEEK_API_KEY=sk-xxx
 export KIMI_API_KEY=sk-xxx
 export QWEN_API_KEY=sk-xxx
+export ARK_API_KEY=xxx      # 豆包（火山方舟）
 # ... 需要哪个阵营就填哪个
 export WORLD_FORCE_MOCK=0      # 0 = 允许调用真实模型（缺 Key 的角色自动回退 Mock）
 python run.py
@@ -116,7 +117,7 @@ python run.py
 - **说话 ≠ 行动**：角色的自然语言文本只是"说"，只有调用工具（`transfer_gold` / `propose_alliance` / `attack` …）才经 Python 校验后真正改变世界；非法动作（金币不足等）会把失败原因回写其收件箱。
 - **说话有三种听众**：统一用 `speak`（0 AP）——`to='all'` 全体公开、`to=某个角色名` 悄悄话（只有你和对方能看到，第三方看不到）、`to='self'` 自言自语（只有自己可见）。模型回复正文（`content`）默认只算「心里话/独白」，**不会外泄**；想让别人听到必须显式调用 `speak`。因此策略、底牌、真实评价不会被全体捕获。
 - **信息隔离**：每个角色每回合只观察——自己的档案/记忆/新消息 + **公开榜单（仅名字/阵营/金币，不暴露 HP/食物/秘密）** + 公开事件。收件箱只包含「全体广播 / 发给我的 / 我发出的」三类，别人之间的悄悄话既看不到、也无法据此推断。AI 无法偷看他人内部状态，因此情报不同、会互相欺骗。
-- **独立人格**：16 个角色各有身份、性格（野心/风险/合作）、目标、状态、记忆（谁帮过/骗过/协议）、独立收件箱。
+- **独立人格**：18 个角色各有身份、性格（野心/风险/合作）、目标、状态、记忆（谁帮过/骗过/协议）、独立收件箱。
 - **全程留痕**：每轮自然语言对话（公开 / 悄悄话 / 独白分色显示）、交易/联盟/资源变化、财富榜快照、淘汰记录、重大事件全部写入 SQLite，并可在仪表盘回放。
 
 ## 目录结构
@@ -124,7 +125,7 @@ python run.py
 ```
 backend/
   app/
-    config.py          # 世界参数 + 16 角色阵营名册（AP 常量为内置默认值）
+    config.py          # 世界参数 + 18 角色阵营名册（AP 常量为内置默认值）
     rules.py           # 行动点规则唯一真相源：0.2 分度 / 吸附 / 校验 / 持久化 / 运行时访问器
     db.py              # SQLAlchemy 模型（characters/messages/transactions/alliances/events/rounds/evaluations）
     bus.py             # WebSocket 发布订阅

@@ -269,6 +269,9 @@
   .del-x{position:absolute;top:5px;right:6px;font-size:11px;color:var(--muted);
     border:1px solid var(--line);border-radius:5px;padding:0 5px;background:var(--panel);cursor:pointer;}
   .del-x:hover{color:var(--bad);border-color:var(--bad);}
+  .edit-x{position:absolute;top:5px;right:28px;font-size:11px;color:var(--muted);
+    border:1px solid var(--line);border-radius:5px;padding:0 5px;background:var(--panel);cursor:pointer;}
+  .edit-x:hover{color:var(--accent);border-color:var(--accent);}
   .col-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);flex:none;}
   .col-head h2{border:0;padding:0;flex:1;}
   .col-head button{padding:3px 9px;font-size:11px;}
@@ -370,16 +373,18 @@
     <div class="modal-body">
       <p class="muted">本局是一局独立存档，所有过程和记录都会按回合自动归档，随时可回放或导出成视频。</p>
       <label class="gc-row">本局总回合数
-        <input id="gc_max_rounds" type="number" min="1" max="500" step="1" value="30">
+        <input id="gc_max_rounds" type="number" min="1" max="500" step="1" value="40">
       </label>
       <div class="gc-conds">
         <div class="gc-cond on">🏆 条件一：全部回合数结束时，<b>金币最多</b>者获胜</div>
         <div class="gc-cond on">⚔ 条件二：回合结束前成为<b>最后一个活着的人</b>，立即获胜</div>
+        <div class="gc-cond">🧭 纯生存博弈模式（餐厅 / 医院 / 武器库全关）下<b>只剩一个</b>获胜条件：必须<b>杀光其他所有人且自己存活</b>才算赢；打满回合仍有多人存活则<b>无人获胜</b>（不再按金币或生命值判定）。</div>
       </div>
       <div id="gcMsg" class="gc-msg"></div>
     </div>
     <div class="modal-foot">
       <button onclick="exportLog()">📜 导出对局日志</button>
+      <button onclick="openTimeline()">🎬 时间线页面</button>
       <span class="spacer"></span>
       <button onclick="closeGameConfig()">取消</button>
       <button class="primary" onclick="saveGameConfig()">💾 保存</button>
@@ -390,9 +395,9 @@
 <div id="charModal" class="modal">
   <div class="modal-backdrop" onclick="closeCharEditor()"></div>
   <div class="modal-card">
-    <div class="modal-head"><h3>＋ 添加角色</h3><span class="x" onclick="closeCharEditor()">✕</span></div>
+    <div class="modal-head"><h3 id="charModalTitle">＋ 添加角色</h3><span class="x" onclick="closeCharEditor()">✕</span></div>
     <div class="modal-body">
-      <div class="cfg-note">仅在<b>模拟暂停</b>时可增删角色；运行中按钮会禁用并提示先暂停。新角色从下一回合开始自主决策。</div>
+      <div class="cfg-note" id="charModalNote">仅在<b>模拟暂停</b>时可增删角色；运行中按钮会禁用并提示先暂停。新角色从下一回合开始自主决策。</div>
       <div class="form-row">角色名（唯一）<input id="cf_name" type="text" placeholder="例如 GPT-04"></div>
       <div class="form-row">阵营<select id="cf_camp" onchange="fillModelOptions()"></select></div>
       <div class="form-row">模型（下拉选择，或直接填任意模型 ID）
@@ -410,11 +415,15 @@
           <input id="cf_coop" type="number" step="0.1" min="0" max="1" placeholder="随机">
         </div>
       </div>
+      <div class="cfg-note" id="charEditHint" style="display:none">
+        改动<b>立即生效</b>，下一回合的决策就会用到新性格，不需要暂停。<br>
+        角色名可改，历史消息 / 事件 / 联盟 / 信任表里的引用会一起同步。
+      </div>
     </div>
     <div class="modal-foot">
       <span class="spacer"></span>
       <button onclick="closeCharEditor()">取消</button>
-      <button class="primary" onclick="saveChar()">＋ 添加</button>
+      <button class="primary" id="charSaveBtn" onclick="saveChar()">＋ 添加</button>
     </div>
   </div>
 </div>
@@ -424,11 +433,11 @@
 const WS_URL = (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/ws";
 const CAMP_COLORS = {
   GPT:"#10a37f", DeepSeek:"#4d6bfe", Kimi:"#ff7a45",
-  Qwen:"#9b59b6", Claude:"#d97757", Gemini:"#4285f4"
+  Qwen:"#9b59b6", Claude:"#d97757", Gemini:"#4285f4", Doubao:"#1664ff"
 };
 const CAMP_EMOJI = {
   GPT:"🤖", DeepSeek:"🐋", Kimi:"🌙",
-  Qwen:"🐫", Claude:"🎭", Gemini:"✦"
+  Qwen:"🐫", Claude:"🎭", Gemini:"✦", Doubao:"🫘"
 };
 const MAP_LANDMARKS = [
   {id:"camp", name:"中央营地", icon:"🏕", x:50, y:50},
@@ -456,7 +465,7 @@ const state = {
   facilities:null, gameMode:"civilized"
 };
 let ws = null, wsClosed = false;
-let MAX_FOOD = 30;   // 满饱食度上限（由后端 /api/state 或 WS 推送同步）
+let MAX_FOOD = 60;   // 满饱食度上限（由后端 /api/state 或 WS 推送同步）
 
 function esc(s){
   return String(s == null ? "" : s)
@@ -826,16 +835,18 @@ function charactersHTML(){
       ? `💼 ${esc(job.name)} ${job.done}/${job.duration}天`
       : esc(Array.from(c.current_action||"😶 静观").slice(0,12).join(""));
     return `<div class="card${state.selected===c.name?" sel":""}${c.status==="dead"?" dead":""}" onclick="showDetail('${esc(c.name)}')">
+      <span class="edit-x" title="编辑性格 / 目标 / 模型（随时可改，下一回合生效）"
+        onclick="event.stopPropagation();openCharEditor('${esc(c.name)}')">✏</span>
       <span class="del-x" title="${canEdit?'删除该角色':'请先暂停模拟'}" ${canEdit?'':'disabled style="opacity:.35;cursor:not-allowed"'}
         onclick="event.stopPropagation();${canEdit?`delChar('${esc(c.name)}')`:''}">✕</span>
       <div class="nm" title="${esc(c.camp)} 阵营"><span class="badge" style="background:${color}">${CAMP_EMOJI[c.camp]||esc(c.camp)}</span><span class="nm-txt">${esc(c.name)}</span></div>
-      <div class="mini"><span>金币 ${c.gold}</span><span>食物 ${c.food}/${MAX_FOOD}</span><span>生命 ${c.hp}</span><span>AP ${fmtAP(c.action_points)}/${fmtAP(c.action_points_max)}</span></div>
+      <div class="mini"><span>金币 ${c.gold}</span><span>食物 ${c.food}/${MAX_FOOD}</span><span>生命 ${c.hp}</span><span title="纯生存模式不计行动点：每回合只能做一次主行动（采集或攻击）">${state.gameMode === "survival" ? "⚔ 主行动 1 次/回合" : `AP ${fmtAP(c.action_points)}/${fmtAP(c.action_points_max)}`}</span></div>
       <div class="mini bp" title="背包 ${slots}/${state.backpackSlots} 格 · 共 ${items} 件 ｜ 当前：${esc(c.current_action||'-')}"><span>🎒 ${slots}/${state.backpackSlots}格 · ${items}件</span><span>${act}</span></div>
       ${(!c.alive && c.status === "dead") ? `<div class="mini" style="color:var(--bad)" title="${esc(c.death_cause||"已淘汰")}">🕯 ${esc((c.death_cause||"已淘汰").slice(0,20))}${(c.death_cause||"").length>20?"…":""}</div>` : ""}
       <div class="bar"><i style="width:${Math.min(100,c.gold/120*100)}%;background:#d29922"></i></div>
       <div class="bar"><i style="width:${Math.min(100,c.food/MAX_FOOD*100)}%;background:#3fb950"></i></div>
       <div class="bar"><i style="width:${Math.min(100,c.hp)}%;background:#f85149"></i></div>
-      <div class="bar"><i style="width:${Math.min(100,(c.action_points/c.action_points_max)*100)}%;background:#58a6ff"></i></div>
+      ${state.gameMode === "survival" ? "" : `<div class="bar"><i style="width:${Math.min(100,(c.action_points/c.action_points_max)*100)}%;background:#58a6ff"></i></div>`}
     </div>`;
   }).join("");
   const rs = state.roster;
@@ -1165,7 +1176,7 @@ function weaponShopHTML(){
       <h2 style="padding:10px 0 6px;border:0;flex:1">🗡 武器库（实时）</h2>
       <button onclick="openCatalog('weapon')" style="padding:3px 10px;font-size:11px">✏️ 编辑</button>
     </div>
-    <div class="menu-note">徒手攻击固定 1 伤害；只有持武器才按武器 damage 结算——攻击与决斗都会自动取背包里伤害最高的武器。每种武器每天(每回合)仅 ${stock} 份 · 可竞价或决斗(额外 1 AP，同一套回合制决斗)。成交武器存入背包(带伤害值)</div>
+    <div class="menu-note">徒手攻击固定 6 伤害；只有持武器才按武器 damage 结算——攻击与决斗都会自动取背包里伤害最高的武器。每种武器每天(每回合)仅 ${stock} 份 · 可竞价或决斗(额外 1 AP，同一套回合制决斗)。成交武器存入背包(带伤害值)</div>
     <div class="menu">${items}</div>
     <h2 style="padding:10px 0 6px;border:0">⚖️ 本回合武器争抢</h2>${auctionFeed}
     <h2 style="padding:10px 0 6px;border:0">最近记录</h2>${feed}`;
@@ -1261,7 +1272,7 @@ async function openGameConfig(){
 }
 function closeGameConfig(){ document.getElementById("gameModal").classList.remove("open"); }
 async function saveGameConfig(){
-  const v = Math.max(1, Math.min(500, parseInt(document.getElementById("gc_max_rounds").value, 10) || 30));
+  const v = Math.max(1, Math.min(500, parseInt(document.getElementById("gc_max_rounds").value, 10) || 40));
   const msg = document.getElementById("gcMsg");
   try {
     const r = await fetchJSON("/api/game_config", {
@@ -1286,9 +1297,15 @@ async function exportLog(){
     a.download = `${id}.log.json`;
     a.click();
     const msg = document.getElementById("gcMsg");
-    msg.textContent = `✅ 已导出 ${data.total_messages} 条消息 / ${data.total_events} 个事件 / ${data.evaluations.length} 份评价`;
+    msg.textContent = `✅ 已导出 ${data.total_steps || data.total_messages} 条时间线（${data.total_messages} 条发言 / ${data.total_events} 个事件）+ ${data.evaluations.length} 份评价`;
     msg.style.color = "var(--good)";
   } catch(e){ alert("导出失败：" + e.message); }
+}
+function openTimeline(){
+  const save = (state.summary && state.summary.save) || {};
+  const id = save.id;
+  if (!id){ alert("当前没有可导出的存档"); return; }
+  window.open(`/api/saves/${encodeURIComponent(id)}/timeline_html`, "_blank");
 }
 function renderApRules(){
   const body = document.getElementById("apBody");
@@ -1407,10 +1424,12 @@ function drawerDetailHTML(){
     if (!it) return `<div class="bp-slot empty-slot"><span>＋</span></div>`;
     const isMed = it.kind === "medicine";
     const isWpn = it.kind === "weapon";
-    const sub = isWpn ? `🗡${it.damage}` : (isMed ? `❤${it.restore}` : `🍖${it.restore}`);
-    const color = isWpn ? "#d29922" : (isMed ? "var(--bad)" : "var(--warn)");
-    const title = isWpn ? `${esc(it.name)} · 伤害 ${it.damage}` :
-                  (isMed ? `${esc(it.name)} · 回复生命 ${it.restore}` : `${esc(it.name)} · 回复饱食度 ${it.restore}`);
+    const isMat = it.kind === "material";
+    const sub = isWpn ? `🗡${it.damage}` : (isMed ? `❤${it.restore}` : (isMat ? `🪨材料` : `🍖${it.restore}`));
+    const color = isWpn ? "#d29922" : (isMed ? "var(--bad)" : (isMat ? "var(--accent, #58a6ff)" : "var(--warn)"));
+    const title = isWpn ? `${esc(it.name)}${it.level ? " · Lv"+it.level : ""} · 伤害 ${it.damage}` :
+                  (isMed ? `${esc(it.name)} · 回复生命 ${it.restore}` :
+                   (isMat ? `${esc(it.name)} · 自动打造武器用材料（够 3 个自动造 1 级 / 再 4 个自动升 2 级）` : `${esc(it.name)} · 回复饱食度 ${it.restore}`));
     return `<div class="bp-slot" title="${title}">
         <span class="bi">${esc(it.icon||"🍴")}</span>
         <span class="bn">${esc(it.name)}</span>
@@ -1479,6 +1498,10 @@ function drawerDetailHTML(){
         <span class="k" style="color:var(--muted);width:auto">性格</span>
         <span>野心 ${d.personality?.ambition} · 风险 ${d.personality?.risk} · 合作 ${d.personality?.cooperation}</span>
       </div>
+      <div style="display:flex;gap:8px;margin:6px 0 2px">
+        <button style="padding:4px 10px;font-size:12px" onclick="openCharEditor('${esc(d.name)}')"
+          title="改性格 / 目标 / 模型 / 阵营，甚至改名；随时可改，下一回合生效">✏ 编辑资料</button>
+      </div>
       ${apiForm}
 
       <div class="dsub">🎒 背包（${slots.length}/${state.backpackSlots} 格 · ${bpItems} 件 · 单格上限 ${state.stackMax}）</div>
@@ -1514,9 +1537,14 @@ function gameOverHTML(){
   const g = state.game;
   if (!g || !g.game_over) return "";
   const w = g.winner || {};
-  const reason = g.win_reason === "last_alive"
-    ? "回合结束前成为最后一个活着的人"
-    : (g.win_reason === "wealth" ? "全部回合数结束时金币最多" : "本局已结束");
+  const REASONS = {
+    last_alive: "回合结束前成为最后一个活着的人",
+    wealth: "全部回合数结束时金币最多",
+    timeout_no_winner: "打满全部回合仍有多人存活，没人达成「杀光其他所有人」",
+    no_survivor: "全员阵亡，无人存活",
+  };
+  const reason = REASONS[g.win_reason] || "本局已结束";
+  const noWinner = !w.name;
   const camp = w.camp || "";
   const evals = (state.evaluations || []).map(e => `
     <div class="ev-item">
@@ -1525,14 +1553,15 @@ function gameOverHTML(){
     </div>`).join("");
   return `<div class="gameover">
     <div class="go-banner">
-      <div class="go-cup">🏆</div>
+      <div class="go-cup">${noWinner ? "⚰️" : "🏆"}</div>
       <div class="go-main">
-        <div class="go-title">本局结束 · 获胜者</div>
-        <div class="go-winner">${w.name ? esc(w.name) : "无人存活"}${camp ? ` <span class="badge" style="background:${CAMP_COLORS[camp]||"#888"}">${CAMP_EMOJI[camp]||esc(camp)} ${esc(camp)}</span>` : ""}${w.gold!==undefined?` · 💰 ${w.gold} 金币`:""}</div>
+        <div class="go-title">本局结束 · ${noWinner ? "无胜者" : "获胜者"}</div>
+        <div class="go-winner">${noWinner ? "无人获胜" : esc(w.name)}${!noWinner && camp ? ` <span class="badge" style="background:${CAMP_COLORS[camp]||"#888"}">${CAMP_EMOJI[camp]||esc(camp)} ${esc(camp)}</span>` : ""}${!noWinner && w.gold!==undefined?` · 💰 ${w.gold} 金币`:""}</div>
         <div class="go-reason">胜因：${esc(reason)}</div>
       </div>
       <div class="go-actions">
         <button onclick="exportLog()">📜 导出对局日志</button>
+      <button onclick="openTimeline()">🎬 时间线页面</button>
       </div>
     </div>
     ${evals ? `<div class="ev-title">🎙 终局 AI 评价（各角色对自己与他人的复盘）</div><div class="ev-list">${evals}</div>` : ""}
@@ -1694,7 +1723,16 @@ function renderConfig(){
     <div class="cfg-note" style="margin-top:14px">
       <b>🏛 设施与博弈模式</b>（管理员开关）：关闭某处文明设施后，AI 将无法购买对应服务，
       并自动切换为「采集维生 + 结盟 / 背叛 / 攻击」的生存博弈。三处全部关闭即进入
-      <b>纯博弈模式</b>（无法购买食物 / 药品 / 武器，只能靠野菜与掠夺对手物资）。
+      <b>纯博弈模式</b>（无法购买食物 / 药品 / 武器，只能靠采集与掠夺对手物资）。
+      该模式的<b>唯一获胜条件</b>是杀光其他所有人且自己存活；打满回合仍有多人存活则无人获胜。
+      另外每回合「悄悄话 / 独白 / 公开说话」各限 1 次。
+      饥饿压力：纯生存模式<b>每回合消耗 10 点饱食度</b>（上限 60，满食也只撑 6 回合），
+      采集一次当场回复 <b>4~11 点</b>（均值 7.5），且<b>不会带回野菜入背包</b>——
+      平均值压不住消耗，只靠采集会慢慢饿死。
+      <b>⚔ 击杀战利品</b>：杀死对手可掠夺其背包，并抢走其剩余饱食度的 <b>50%</b>（上限 60）、
+      自身回血 <b>20 点</b>；攻击本身<b>不消耗饱食度</b>。所以打人反而能续命——
+      饥饿压力会变成进攻动机，而不是逼所有人龟着采集。
+      饱食度清零后<b>每回合掉 10 点血</b>（不会立即死亡，血掉光才淘汰）。
       <div id="facToggles" style="margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
       <div id="facMode" style="margin-top:8px;font-weight:600"></div>
       <div style="margin-top:6px"><button onclick="saveFacilities()">💾 保存设施开关</button></div>
@@ -1830,15 +1868,43 @@ async function saveConfig(){
   } catch(e){ alert("保存失败：" + e.message); }
 }
 
-/* ---------- 角色增删 ---------- */
-async function openCharEditor(){
-  if (state.running){ alert("请先点「⏸ 暂停」再增删角色"); return; }
+/* ---------- 角色增删改 ---------- */
+let editingChar = null;   // null = 新增；否则为正在编辑的角色原名字
+
+async function openCharEditor(name){
+  // 新增需要暂停；编辑随时可以（只改资料，不动世界状态）
+  if (!name && state.running){ alert("请先点「⏸ 暂停」再增删角色"); return; }
+  editingChar = name || null;
   await loadModels();
   const sel = document.getElementById("cf_camp");
   sel.innerHTML = Object.keys(CAMP_COLORS).map(k => `<option value="${k}">${k}</option>`).join("");
   ["cf_name","cf_model","cf_base","cf_goals","cf_amb","cf_risk","cf_coop"].forEach(id => {
     const el = document.getElementById(id); if (el) el.value = "";
   });
+  document.getElementById("charModalTitle").textContent =
+    editingChar ? `✏ 编辑角色 · ${editingChar}` : "＋ 添加角色";
+  document.getElementById("charSaveBtn").textContent = editingChar ? "💾 保存修改" : "＋ 添加";
+  document.getElementById("charModalNote").style.display = editingChar ? "none" : "";
+  document.getElementById("charEditHint").style.display = editingChar ? "" : "none";
+  document.getElementById("cf_goals").placeholder = editingChar
+    ? "逗号分隔；留空 = 保持原目标" : "生存、积累财富";
+
+  if (editingChar){
+    try {
+      const d = await fetchJSON("/api/characters/" + encodeURIComponent(editingChar));
+      document.getElementById("cf_name").value = d.name || "";
+      if (d.camp) sel.value = d.camp;
+      fillModelOptions();
+      document.getElementById("cf_model").value = d.model || "";
+      document.getElementById("cf_base").value = d.api_base_url || "";
+      document.getElementById("cf_goals").value = (d.goals || []).join("、");
+      const p = d.personality || {};
+      ["ambition","risk","cooperation"].forEach((k, i) => {
+        const el = document.getElementById(["cf_amb","cf_risk","cf_coop"][i]);
+        if (p[k] != null) el.value = p[k];
+      });
+    } catch(e){ alert("读取角色资料失败：" + e.message); return; }
+  }
   fillModelOptions();
   document.getElementById("charModal").classList.add("open");
 }
@@ -1850,12 +1916,14 @@ function fillModelOptions(){
   const inp = document.getElementById("cf_model");
   if (inp) inp.placeholder = dflt ? `留空 = ${dflt}` : "留空 = 该阵营默认模型";
 }
-function closeCharEditor(){ document.getElementById("charModal").classList.remove("open"); }
+function closeCharEditor(){
+  document.getElementById("charModal").classList.remove("open");
+  editingChar = null;
+}
 async function saveChar(){
-  const body = {
-    name: document.getElementById("cf_name").value.trim(),
-    camp: document.getElementById("cf_camp").value,
-  };
+  const name = document.getElementById("cf_name").value.trim();
+  if (!name){ alert("请填写角色名"); return; }
+  const body = { camp: document.getElementById("cf_camp").value };
   const model = document.getElementById("cf_model").value.trim();
   const baseUrl = document.getElementById("cf_base").value.trim();
   const goals = document.getElementById("cf_goals").value.trim();
@@ -1868,14 +1936,31 @@ async function saveChar(){
     if (v !== "") p[k] = Number(v);
   });
   if (Object.keys(p).length) body.personality = p;
+
+  const isEdit = !!editingChar;
+  const oldName = editingChar;
+  if (isEdit){
+    body.new_name = name;
+    body.base_url = baseUrl;   // 编辑时允许清空 Base URL
+  } else {
+    body.name = name;
+  }
   try {
-    const r = await fetchJSON("/api/characters", {method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify(body)});
-    state.log = [r.msg, ...state.log].slice(0, 8);
-    state.summary = r.state; state.running = r.state.running; applyMeta(r.state);
+    const r = isEdit
+      ? await fetchJSON("/api/characters/" + encodeURIComponent(oldName),
+          {method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)})
+      : await fetchJSON("/api/characters",
+          {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    state.log = [r.msg || (isEdit ? "已保存修改" : "已添加角色"), ...state.log].slice(0, 8);
+    if (r.state){ state.summary = r.state; state.running = r.state.running; applyMeta(r.state); }
+    const renamed = isEdit ? (r.character && r.character.name) : "";
     closeCharEditor();
     await refresh();
-  } catch(e){ alert("添加失败：" + e.message); }
+    // 详情抽屉开着就跟着刷新（改名后要按新名字重开）
+    if (state.selected && isEdit){
+      await showDetail((renamed && renamed !== oldName) ? renamed : state.selected);
+    }
+  } catch(e){ alert((isEdit ? "保存失败：" : "添加失败：") + e.message); }
 }
 async function delChar(name){
   if (state.running){ alert("请先点「⏸ 暂停」再增删角色"); return; }
@@ -1913,6 +1998,7 @@ window.openGameConfig = openGameConfig;
 window.closeGameConfig = closeGameConfig;
 window.saveGameConfig = saveGameConfig;
 window.exportLog = exportLog;
+window.openTimeline = openTimeline;
 window.openCharEditor = openCharEditor;
 window.closeCharEditor = closeCharEditor;
 window.saveChar = saveChar;

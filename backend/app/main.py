@@ -1,4 +1,5 @@
 """FastAPI 应用入口：装配引擎、API、静态前端。"""
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -16,8 +17,39 @@ from .engine.world import make_engine
 log = logging.getLogger("world.main")
 
 
+def _install_connection_noise_filter() -> None:
+    """过滤 Windows Proactor 事件循环在「对端断开」时刷出的连接重置噪音。
+
+    刷新页面 / 关标签页 / 网络抖动时，WebSocket 与 HTTP 的 TCP 连接会被对端直接重置。
+    asyncio 的 proactor transport 在 _call_connection_lost 里仍会去 sock.shutdown()，
+    对已被重置的 socket 抛 ConnectionResetError(WinError 10054)，事件循环把它当
+    「Exception in callback」打一整段 traceback。这属于预期内的连接清理失败，
+    对局数据和逻辑都不受影响，但会每回合刷屏，把真正的报错淹掉。
+    这里只吞掉这一类连接类异常；其他异常仍走原来的处理器，不掩盖真正的 bug。
+    """
+    loop = asyncio.get_running_loop()
+    prev = loop.get_exception_handler()
+
+    def _handler(loop_, context):  # noqa: ANN001
+        exc = context.get("exception")
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054, 10058):
+            return
+        message = str(context.get("message") or "")
+        if "_call_connection_lost" in message or "connection_lost" in message:
+            return
+        if prev is not None:
+            prev(loop_, context)
+        else:
+            loop_.default_exception_handler(context)
+
+    loop.set_exception_handler(_handler)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _install_connection_noise_filter()
     init_db()
 
     # 0) 规则保活：AP 消耗表 / 本局设置是「全局调参」，只写进活跃库 KV，
@@ -56,6 +88,24 @@ async def lifespan(app: FastAPI):
     # 恢复上次调好的行动点规则与游戏设置（均随存档存在活跃库 KV 里，必须在存档复制回来之后读）
     ap_rules.load_rules(session)
     ap_rules.load_game_settings(session)
+
+    # 1.5) 一键脚本用：启动时按环境变量强制设定设施开关。
+    #      WORLD_START_MODE=survival   -> 关闭餐厅/医院/武器库（纯生存博弈）
+    #      WORLD_START_MODE=civilized  -> 全部开启（文明模式）
+    #      留空则完全沿用上次保存的设置，不改动用户的选择。
+    _start_mode = (os.environ.get("WORLD_START_MODE") or "").strip().lower()
+    if _start_mode in ("survival", "civilized"):
+        from .db import save_facilities
+        _preset = ({"restaurant": False, "hospital": False, "weapon": False}
+                   if _start_mode == "survival"
+                   else {"restaurant": True, "hospital": True, "weapon": True})
+        try:
+            save_facilities(session, _preset)
+            print(f"[mode] 启动模式={_start_mode}，设施开关已设为 {_preset}", flush=True)
+            log.info("[mode] 启动模式=%s，设施开关已设为 %s", _start_mode, _preset)
+        except Exception as ex:  # noqa: BLE001
+            log.warning("[mode] 设置启动模式失败：%s", ex)
+
     factory = LLMFactory()
     agent = Agent(factory)
     engine = make_engine(session, agent)

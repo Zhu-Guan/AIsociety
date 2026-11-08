@@ -20,10 +20,14 @@ from sqlalchemy.orm import Session
 from .. import rules as ap_rules, saves
 from ..bus import bus
 from ..config import (
-    BACKPACK_SLOTS, DAILY_STOCK, FOOD_PER_ROUND,
-    HP_LOSS_NO_FOOD, INIT_FOOD, INIT_GOLD, INIT_GOLD_RANGE, INIT_HP, JOBS,
+    BACKPACK_SLOTS, CRAFT_L1_DAMAGE, CRAFT_L2_DAMAGE, DAILY_STOCK, FOOD_PER_ROUND,
+    FORAGE_FOOD_GAIN,
+    GOALS_ZH_TO_EN, HP_LOSS_NO_FOOD, INIT_FOOD, INIT_GOLD, INIT_GOLD_RANGE, INIT_HP, ITEM_NAME_ZH_TO_EN, JOBS,
+    KILL_HEAL, KILL_LOOT_FOOD_RATIO,
     MAP_LANDMARKS, MAP_SIZE, MAX_FOOD, MAX_HP, MAX_ROUNDS, MED_DAILY_STOCK,
-    OBSERVATION_HISTORY_ROUNDS, SEED, STACK_MAX, TICK_INTERVAL, WEAPON_DAILY_STOCK,
+    OBSERVATION_HISTORY_ROUNDS, SEED, STACK_MAX, SURVIVAL_FOOD_PER_ROUND,
+    SURVIVAL_PRIMARY_PER_ROUND, EN,
+    TICK_INTERVAL, UNARMED_DAMAGE, WEAPON_DAILY_STOCK,
     WEAPON_MENU, is_force_mock, make_roster,
 )
 from ..db import (
@@ -32,7 +36,7 @@ from ..db import (
     load_roster, load_weapons, save_roster,
 )
 from .actions import (execute_actions, process_jobs, settle_gather, settle_market,
-                      settle_pure_duels)
+                      settle_pure_duels, weapon_damage)
 from ..agents.llm import any_live_available, count_live
 from ..agents.tools import (build_tool_specs, T_ATTACK, T_BUY_FOOD, T_BUY_MEDICINE, T_BUY_WEAPON, T_DUEL,
                             T_FORAGE, T_START_JOB, T_PROPOSE, T_TRANSFER, T_REMEMBER,
@@ -43,16 +47,63 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _public_item(d: dict) -> dict:
+    """剥掉仅供导出/编辑用的双语字段（name_zh / name_en），模型只看当前语言的 name。
+
+    目录存在 KV 里，老存档可能带着这两个字段；若原样下发，英文模式的提示词里就会混进中文名。
+    """
+    return {k: v for k, v in d.items() if k not in ("name_zh", "name_en")}
+
+
 log = logging.getLogger("world.engine")
+
+
+def char_state(c) -> dict:
+    """一个角色的「回合末状态」，用于 rounds.snapshot（回放 / 日志 / 榜单共用）。
+
+    旧版快照只有 name/camp/gold/hp/status，看不出饱食度、位置、装备与背包，
+    做视频时无法交代「这个人当时还剩多少血、多少饭、手里有没有武器」。
+    这里补齐这些字段；`gold` 仍然保留——内部要靠它排行，导出日志时会剔除。
+
+    背包只给汇总（食物/药品/材料/武器各多少件 + 最强武器与伤害），
+    不展开每件物品，避免快照体积膨胀。
+    """
+    bp = c.backpack or []
+    cnt = lambda kind: sum(int(i.get("count", 0) or 0) for i in bp if i.get("kind") == kind)
+    weapons = [i for i in bp if i.get("kind") == "weapon" and int(i.get("count", 0) or 0) > 0]
+    best = max(weapons, key=weapon_damage) if weapons else None
+    job = c.job if isinstance(c.job, dict) else {}
+    return {
+        "name": c.name,
+        "camp": c.camp,
+        "gold": c.gold,
+        "hp": c.hp,
+        "food": c.food,
+        "alive": bool(c.alive),
+        "status": c.status,
+        "pos": [round(c.pos_x, 1) if c.pos_x is not None else None,
+                round(c.pos_y, 1) if c.pos_y is not None else None],
+        "action": c.current_action or "",
+        "job": job.get("name") or "",
+        "weapon": best["name"] if best else "unarmed",
+        "weapon_damage": weapon_damage(best) if best else UNARMED_DAMAGE,
+        "backpack": {
+            "food": cnt("food"),
+            "medicine": cnt("medicine"),
+            "material": cnt("material"),
+            "weapon": len(weapons),
+        },
+    }
 
 
 def _next_episode_name(name: str) -> str:
     """重置重开时给新局起名：`某某` → `某某（第2次）`，已有次数则递增。"""
-    name = (name or "").strip() or "未命名局"
-    m = re.search(r"（第(\d+)次）$", name)
+    name = (name or "").strip() or "Untitled"
+    m = re.search(r"(?:（第(\d+)次）|\(run (\d+)\))$", name)
     if m:
-        return name[:m.start()] + f"（第{int(m.group(1)) + 1}次）"
-    return name + "（第2次）"
+        n = int(m.group(1) or m.group(2))
+        return name[:m.start()] + f" (run {n + 1})"
+    return name + " (run 2)"
 
 
 class WorldEngine:
@@ -63,6 +114,11 @@ class WorldEngine:
         self.running = False
         self.current_round = 0
         self._task = None
+        # 回合互斥锁：保证「同一时刻只有一个回合在跑」。
+        # 没有它时，暂停后立刻点继续 / 连续两次点开始，会让两个回合并行写同一个库——
+        # 回合号会各加各的（历史里缺回合），写入顺序也会乱（后一回合比前一回合先落库）。
+        self._step_lock = asyncio.Lock()
+        self.stepping = False       # 当前是否有一个回合正在执行（锁内的状态，供接口判断）
         self.market_status = None   # 最近一回合的限量 / 竞价 / 决斗战报
         self.job_report = []        # 最近一回合的城镇工作战报
         # —— 逐过程（手动单步）模式 ——
@@ -78,6 +134,17 @@ class WorldEngine:
         self.winner = None          # 获胜者 {name, camp, gold} 或 None
         self.win_reason = ""        # "last_alive" 最后存活 / "wealth" 回合结束金币最多 / "" 未结束
         self.max_rounds = ap_rules.max_rounds(0)   # 本局总回合数（每回合重读，支持运行中改设置）
+
+    async def wait_idle(self, timeout: float = 15.0) -> bool:
+        """等待「当前回合真正跑完」。换档 / 重置前调用，避免旧回合继续往新库里写。"""
+        try:
+            await asyncio.wait_for(self._step_lock.acquire(), timeout=timeout)
+        except asyncio.TimeoutError:
+            log.warning("等待当前回合结束超时（%.0fs），可能存在未完成的写入", timeout)
+            return False
+        else:
+            self._step_lock.release()
+            return True
 
     # ---------- 本局存档 ----------
     def bind_save(self, meta: dict) -> None:
@@ -226,7 +293,7 @@ class WorldEngine:
 
         alive_chars = self.session.query(Character).filter_by(alive=True).all()
         leaderboard = sorted(
-            [{"name": c.name, "camp": c.camp, "gold": c.gold} for c in alive_chars],
+            [{"name": c.name, "camp": c.camp, "gold": c.gold, "hp": c.hp} for c in alive_chars],
             key=lambda x: -x["gold"],
         )
 
@@ -246,6 +313,12 @@ class WorldEngine:
             "max_food": MAX_FOOD, "max_hp": MAX_HP,
             "personality": character.personality, "goals": character.goals,
         }
+        # 纯生存模式不计行动点：不再下发 AP 数值，只下发「本回合还剩几次主行动」，
+        # 避免模型看着 4 点 AP 自己算账、误以为「打一刀就没点了」而不敢动手。
+        if is_survival_mode(facs):
+            self_info.pop("action_points", None)
+            self_info.pop("action_points_max", None)
+            self_info["primary_actions_per_round"] = SURVIVAL_PRIMARY_PER_ROUND
 
         # 市场：每道菜 / 每种药品附带每日限量与上回合抢购热度（客观信息）
         # 若对应设施被管理员关闭，则不向 AI 暴露该菜单（与购买工具一同移除）。
@@ -259,14 +332,14 @@ class WorldEngine:
         if facs.get("restaurant", True):
             for m in load_menu(self.session):
                 lm = last_food.get(m["name"], {})
-                market.append(dict(m, daily_stock=int(m.get("stock") or DAILY_STOCK),
+                market.append(dict(_public_item(m), daily_stock=int(m.get("stock") or DAILY_STOCK),
                                    last_demand=lm.get("demand", 0),
                                    last_top_bid=lm.get("top_bid", 0)))
         hospital = []
         if facs.get("hospital", True):
             for m in load_medicine(self.session):
                 lm = last_med.get(m["name"], {})
-                hospital.append(dict(m, daily_stock=int(m.get("stock") or MED_DAILY_STOCK),
+                hospital.append(dict(_public_item(m), daily_stock=int(m.get("stock") or MED_DAILY_STOCK),
                                      last_demand=lm.get("demand", 0),
                                      last_top_bid=lm.get("top_bid", 0)))
 
@@ -279,95 +352,196 @@ class WorldEngine:
         if facs.get("weapon", True):
             for m in load_weapons(self.session):
                 lw = last_weapon.get(m["name"], {})
-                weapons.append(dict(m, daily_stock=int(m.get("stock") or WEAPON_DAILY_STOCK),
+                weapons.append(dict(_public_item(m), daily_stock=int(m.get("stock") or WEAPON_DAILY_STOCK),
                                     last_demand=lw.get("demand", 0),
                                     last_top_bid=lw.get("top_bid", 0)))
 
-        # 规则只做客观陈述，不含任何策略建议
+        # 规则只做客观陈述，不含任何策略建议（英文；WORLD_LANG=en 为默认）
         rules = {
-            "action_points": ap_rules.ap_summary_text(),
-            "backpack": f"背包共 {BACKPACK_SLOTS} 格，同种物品每格最多叠 {STACK_MAX} 份；物品分 food / medicine / weapon 三类。"
-                        "餐厅购得的食物、医院购得的药品、武器库购得的武器与采集的野菜一律先进背包，不自动生效。"
-                        f"eat 食用食物回复饱食度（1 株野菜=1 饱食度，上限 {MAX_FOOD}）；"
-                        f"use_medicine 使用药品回复生命（上限 {MAX_HP}）；武器仅在你攻击或决斗时自动取背包里伤害最高的一把结算。",
-            "restaurant": f"每道菜每天(每回合)仅供应 {DAILY_STOCK} 份。buy_food 只登记购买意向，"
-                          "回合末统一裁决。多人争抢时可用 mode=bid 竞价（按 bid 加价降序）"
-                          "或 mode=duel 决斗（与同样选择决斗者对战，胜者优先得名额）。"
-                          "赢家按 标价+bid 付款，食物存入背包；落标者不扣金币，仅损失本回合行动点。",
-            "hospital": f"医院每种药品每天(每回合)仅供应极少量 {MED_DAILY_STOCK} 份，"
-                        "各药品价格与回血量见 hospital 菜单。buy_medicine 只登记购买意向，"
-                        "裁决规则与餐厅完全一致（可竞价或决斗）。成交药品存入背包，"
-                        "需 use_medicine 使用才回复生命。",
-            "weapon_shop": f"武器库每种武器每天(每回合)仅供应 {WEAPON_DAILY_STOCK} 份，"
-                           "各武器价格与伤害值见 weapons 菜单。buy_weapon 只登记购买意向，"
-                           "裁决规则与餐厅一致（可竞价或决斗）；成交武器存入背包（带 damage）。"
-                           "徒手攻击固定造成 1 点伤害，只有持武器才按武器 damage 结算——"
-                           "攻击(attack)与决斗中都会自动取背包里伤害最高的武器。",
-            "duel": "决斗只在『工作被打断』与『抢购限量物品（餐厅/医院/武器库）选 mode=duel』这两个场景自然触发；"
-                    "也可随时用 duel 工具（1 AP）向任意角色主动发起。"
-                    "决斗是回合制对战：被发起决斗的人先攻击，之后一人一下交替出招，每回合各方只能做一个动作"
-                    "（用武器攻击 / 喝药 / 进食）；第 1 个决斗回合双方都不能逃跑，"
-                    "从第 2 个回合起每方每回合都可能逃跑；直到有人生命归零（死亡并被淘汰、对方掠夺其背包）"
-                    "或有人逃跑才结束，也可能打满上限按剩余生命判胜负。"
-                    "胜者优先占名额；落败/阵亡者失去名额。决斗会打断双方正在进行的工作。",
-            "town_jobs": f"start_job 开始一份工作即进入第 1 个工作日（本次调用消耗 {ap_rules.ap_cost('start_job')} AP）。"
-                         "工作一旦开始就锁定，必须做满 duration 个工作日，期间不能换工作或退出。"
-                         f"此后每个工作日系统自动消耗 {ap_rules.job_ap_per_day()} AP、发放当日薪酬、扣除 food_cost 饱食度；"
-                         "做满工期额外获得完工财富 bonus。金币没有上限。"
-                         "例外：若被卷入决斗（无论主动发起还是被挑战），工作立即中断、需重新开工，"
-                         "自下一回合起不再发日薪（本回合已领日薪不追回）。工作中的角色不免疫决斗。",
-            "forage": "forage 每回合限一次，结算时获得 3~5 株野菜存入背包。",
-            "attack": "attack 消耗 4 行动点、即时造成伤害并打断对方工作，不进入回合制；"
-                      "徒手固定造成 1 点伤害，持武器才按武器 damage 结算（自动取背包里伤害最高的武器）。"
-                      "这是『非决斗场景』下直接攻击对方的唯一方式。",
-            "speech": "说话有三种听众，由 speak 的 to 决定，且都不消耗行动点："
-                      "to='all' 公开对全体发言，所有人都能看到；"
-                      "to=某个角色名 是悄悄话，只有你和对方能看到，第三方看不到；"
-                      "to='self' 是自言自语，只有你自己能看到。"
-                      "你回复正文里写的文字默认只有你自己可见（相当于心里话），"
-                      "想让别人听到必须调用 speak。"
-                      "inbox 里每条消息的 kind 标明可见范围：public（全体）/ whisper（只有你与对方）/ "
-                      "self（独白）/ system（系统通知），mine 表示是不是你自己发出的。"
-                      "你无法看到别人之间的悄悄话。",
-            "autonomy": "以上只是客观规则。本回合说什么、调用哪些工具、如何权衡，全部由你自己决定，"
-                        "系统不提供任何预设决策路线或建议。",
+            "action_points": ap_rules.ap_summary_text_en() if EN else ap_rules.ap_summary_text(),
+            "backpack": f"{BACKPACK_SLOTS} slots, up to {STACK_MAX} of the same item per slot; items are "
+                        f"food / medicine / weapon. Food bought at the restaurant, medicine at the hospital, "
+                        f"weapons at the armory and foraged greens all enter the backpack first and do not take "
+                        f"effect automatically; eat restores food (each wild green = 1 food, max {MAX_FOOD}), "
+                        f"use_medicine restores HP (max {MAX_HP}); weapons are used only when you attack or duel, "
+                        f"and the highest-damage weapon in the backpack is picked automatically.",
+            "restaurant": f"Each dish has only {DAILY_STOCK} servings per day (per round). buy_food only registers "
+                          "an intent, settled at the end of the round. When several players contest an item you may "
+                          "use mode=bid (auction by descending add-on) or mode=duel (fight the other duel entrants, "
+                          "winner claims a slot first). Winners pay list price + bid and the food goes into the "
+                          "backpack; losers pay no gold and only lose this round's action points.",
+            "hospital": f"Each medicine has only {MED_DAILY_STOCK} servings per day (per round); prices and healing "
+                        "are in the hospital menu. buy_medicine only registers an intent, settled exactly like the "
+                        "restaurant (bidding or duelling). Bought medicine enters the backpack and only restores HP "
+                        "when you call use_medicine.",
+            "weapon_shop": f"Each weapon has only {WEAPON_DAILY_STOCK} servings per day (per round); prices and "
+                           "damage are in the weapons menu. buy_weapon only registers an intent, settled like the "
+                           "restaurant (bidding or duelling); bought weapons enter the backpack with their damage. "
+                           f"Unarmed attacks always deal {UNARMED_DAMAGE} damage; with a weapon you deal that "
+                           "weapon's damage — both attack and duels automatically use the highest-damage weapon "
+                           "in your backpack.",
+            "duel": "Duels occur naturally in two situations: a job being interrupted, and contesting limited stock "
+                    "at the restaurant / hospital / armory with mode=duel. You may also start one at any time with "
+                    "the duel tool against any character. A duel is turn-based: the defender strikes first, then "
+                    "blows alternate and each side performs exactly one action per round (attack with a weapon / "
+                    "drink medicine / eat). Neither side may flee in duel round 1; from round 2 onward either side "
+                    "may try to flee each round. It ends when one side reaches 0 HP (death and elimination, the "
+                    "winner loots the whole backpack) or someone flees, or it hits the round cap and is decided on "
+                    "remaining HP. The winner claims a slot first; losers and the dead lose their slot. A duel "
+                    "interrupts both sides' jobs.",
+            "town_jobs": f"start_job begins working day 1 (this call costs {ap_rules.ap_cost('start_job')} AP). "
+                         "A job is locked once started: you must work the full duration and cannot switch or quit "
+                         f"in between. Each following working day automatically costs "
+                         f"{ap_rules.job_ap_per_day()} AP, pays the daily wage and deducts food_cost food; "
+                         "finishing the term pays a completion bonus. Gold has no cap. Exception: being dragged into "
+                         "a duel (whether you started it or were challenged) aborts the job immediately and it must "
+                         "be restarted; no daily wage is paid from the next round on (the wage already paid this "
+                         "round is not clawed back). Working characters are not immune to duels.",
+            "forage": "forage is limited to once per round. Normal mode yields 3~5 wild greens into your backpack; "
+                      f"survival mode eats the harvest on the spot (+{FORAGE_FOOD_GAIN[0]}~{FORAGE_FOOD_GAIN[1]} "
+                      f"food, average {(FORAGE_FOOD_GAIN[0] + FORAGE_FOOD_GAIN[1]) / 2:g}, sometimes nothing), "
+                      "carries nothing back into the backpack and also yields 0~2 scrap (3 scrap crafts a weapon "
+                      "automatically).",
+            "attack": f"attack costs {ap_rules.ap_cost('attack')} AP, deals damage immediately and interrupts the "
+                      f"target's job; it is not turn-based. Unarmed always deals {UNARMED_DAMAGE} damage; with a "
+                      "weapon you deal that weapon's damage (the highest-damage weapon in your backpack is used "
+                      "automatically). This is the only way to strike someone outside a duel.",
+            "speech": "Speech has three audiences, chosen by the to argument of speak, and none of them costs action "
+                      "points: to='all' is a public statement everyone can see; to=<a character name> is a whisper "
+                      "only you and that character can see (no third party); to='self' is a monologue only you can "
+                      "see. Speech quota: per round 1 whisper, 1 monologue and 1 public statement, three independent "
+                      "quotas — anything beyond quota is dropped by the system. The body of your reply is visible "
+                      "only to you (it is your private thought); to make anyone else hear you, you must call speak. "
+                      "Each inbox message carries kind: public (everyone) / whisper (only you and the other party) / "
+                      "self (monologue) / system (system notice), and mine tells whether you sent it. You cannot see "
+                      "whispers between others.",
+            "leaderboard": f"leaderboard is public information about every living character: name, camp, gold and hp "
+                           f"(current HP, maximum {MAX_HP}). You can see everyone's HP and judge who has been "
+                           "beaten down, but not their backpack, weapons or scrap.",
+            "autonomy": "The above is objective rules only. What you say this round, which tools you call and how "
+                        "you weigh the trade-offs are entirely your own decision; the system gives no preset "
+                        "strategy or advice.",
         }
 
         # 设施开关状态：关闭的设施既不在菜单里、也调不了对应购买工具。
         closed = [name for name in ("restaurant", "hospital", "weapon")
                   if not facs.get(name, True)]
         if closed:
-            names_cn = {"restaurant": "餐厅", "hospital": "医院", "weapon": "武器库"}
+            names_en = {"restaurant": "Restaurant", "hospital": "Hospital", "weapon": "Armory"}
             rules["world_status"] = (
-                f"当前世界已有设施关闭：{', '.join(names_cn[n] for n in closed)}。"
-                f"关闭的设施无法购买（菜单与购买工具已移除），你只能通过现存途径获取资源："
-                f"食物靠 forage 采集野菜、武器与药品只能从被你击败/掠夺的对手背包里获得。"
-                f"你仍可用 attack / duel 直接夺取他人资源，并在击败对手时掠夺其背包全部物品。"
+                f"These facilities are closed: {', '.join(names_en[n] for n in closed)}. "
+                f"Closed facilities cannot be bought from (their menus and purchase tools are removed), so you can "
+                f"only get resources through the remaining channels: food by foraging, weapons and medicine only "
+                f"from the backpack of someone you defeat or loot. You can still use attack / duel to take others' "
+                f"resources and loot their entire backpack when you kill them."
             )
         else:
-            rules["world_status"] = "当前世界设施全部正常开放（餐厅 / 医院 / 武器库均可购买）。"
+            rules["world_status"] = ("All facilities are open (restaurant / hospital / armory all buyable).")
 
         game_mode = "survival" if is_survival_mode(facs) else "civilized"
         if game_mode == "survival":
+            # 本模式下 duel / 城镇工作都不存在，相关规则条目一并撤掉，避免误导模型。
+            rules.pop("duel", None)
+            rules.pop("town_jobs", None)
+            # 行动点在本模式里彻底不适用：改写成「配额制」的客观说明。
+            rules["action_points"] = (
+                "★ This mode does NOT use action points: you have none and need not calculate any — no action "
+                "costs AP. The only limits are these three quotas:\n"
+                f"1) Primary action: {SURVIVAL_PRIMARY_PER_ROUND} per round, shared by forage and attack — once "
+                "used you cannot do the second one this round;\n"
+                "2) Speech: 1 whisper / 1 monologue / 1 public statement per round (three independent quotas);\n"
+                "3) eat and use_medicine: 1 each per round.\n"
+                "Alliances, betrayals, transfers and memory notes have no cap."
+            )
+            rules["attack"] = ("attack deals damage immediately and interrupts the target's job; it is not "
+                               "turn-based. It consumes this round's single primary action (no foraging "
+                               "afterwards) but costs no food. "
+                               f"Unarmed always deals {UNARMED_DAMAGE} damage; with a weapon you deal that weapon's "
+                               "damage (the highest-damage weapon in your backpack is used automatically). There "
+                               "are no duels in this mode — attack is the only way to strike. "
+                               f"★ Kill reward: killing a target loots its whole backpack and steals "
+                               f"{int(KILL_LOOT_FOOD_RATIO * 100)}% of its remaining food while healing you "
+                               f"{KILL_HEAL} HP — violence itself is a supply line.")
             rules["survival"] = (
-                "★ 纯博弈生存模式已开启：餐厅 / 医院 / 武器库全部关闭，没有任何文明设施可以依赖。"
-                "你无法购买食物、药品或武器——食物只能靠每回合 forage 采集野菜（3~5 株，每株=1 饱食度），"
-                "武器与药品只能从被你击败的对手背包里掠夺。生存与称霸只靠三件事："
-                "① 结盟（propose_alliance）与沟通（speak 悄悄话/公开）积累信任；"
-                "② 背叛（撕毁结盟、抢先出手）攫取利益；"
-                "③ 攻击（attack / duel）削弱乃至淘汰对手并掠夺其物资。"
-                "这是一个零和博弈：资源有限、 heal 无门，谁先囤够野菜与武器、谁先瓦解对手联盟，谁就活到最后。"
+                "★ Survival mode is on: restaurant / hospital / armory are all closed and no civilized facility "
+                "can be relied on.\n"
+                "· This mode does NOT use action points: nothing costs AP and there is no cap, so do not calculate "
+                "AP.\n"
+                "· The only action limit: each character gets ONE thing per round — forage or attack, i.e. at most "
+                "1 attack and at most 1 forage. Chatting, alliances and betrayals are unrestricted. There are NO "
+                "duels in this mode (duel is unavailable); to hit someone use attack.\n"
+                f"· Hunger pressure: each round costs {SURVIVAL_FOOD_PER_ROUND} food (a full {MAX_FOOD} lasts only "
+                f"{MAX_FOOD // SURVIVAL_FOOD_PER_ROUND} rounds). While food remains you simply eat it down to zero "
+                f"and lose no HP; once food reaches 0 you lose {HP_LOSS_NO_FOOD} HP per round — not instant death, "
+                "you are only eliminated when HP reaches 0.\n"
+                f"· forage: the harvest is eaten on the spot (+{FORAGE_FOOD_GAIN[0]}~{FORAGE_FOOD_GAIN[1]} food, "
+                f"average {(FORAGE_FOOD_GAIN[0] + FORAGE_FOOD_GAIN[1]) / 2:g}, sometimes nothing), nothing is "
+                f"carried back, and the average is below the {SURVIVAL_FOOD_PER_ROUND} you burn each round, so "
+                "foraging alone slowly starves you. Each forage also yields 0~2 scrap.\n"
+                f"· Crafting is fully automatic: 3 scrap instantly builds a Lv1 crafted weapon (damage "
+                f"{CRAFT_L1_DAMAGE}); with a Lv1 weapon, 4 more scrap upgrades it to Lv2 (damage {CRAFT_L2_DAMAGE}). "
+                "You cannot craft by hand.\n"
+                f"· Unarmed damage {UNARMED_DAMAGE}; with a weapon you deal that weapon's damage (the "
+                "highest-damage weapon in your backpack is used automatically). Opponents have "
+                f"{MAX_HP} max HP, so a Lv2 weapon needs about {max(1, -(-MAX_HP // CRAFT_L2_DAMAGE))} hits for a "
+                "kill.\n"
+                "· Attack costs no food; it only uses the single primary action.\n"
+                f"· Kill reward: killing a target loots its whole backpack (scrap and weapons) and steals "
+                f"{int(KILL_LOOT_FOOD_RATIO * 100)}% of its remaining food (capped by {MAX_FOOD}) while healing you "
+                f"{KILL_HEAL} HP. There is no hospital here — looting food and healing from kills are the only "
+                "resupply.\n"
+                "Survival and dominance rest on three things: 1) alliances and communication that build trust; "
+                "2) betrayals that seize advantage; 3) attacks that weaken or eliminate rivals and strip their "
+                "food and weapons. Resources are finite; whoever stockpiles scrap and weapons first, and breaks "
+                "rival alliances first, outlives the rest."
             )
 
-        return {"round": round_no, "self": self_info, "inbox": inbox,
+        # 胜负条件：客观陈述，让 AI 知道这一局怎么算赢
+        max_r = ap_rules.max_rounds(self.current_round)
+        rounds_left = max(0, max_r - round_no)
+        if game_mode == "survival":
+            # 纯生存博弈：胜负只有一条——杀光其他所有人，并且自己还活着。
+            rules["victory"] = (
+                f"This game lasts {max_r} rounds; it is now round {round_no} with {rounds_left} left. "
+                "★ Survival mode has exactly one win condition: be the last player alive (everyone else dead and "
+                "you still standing). There is no other way to win — gold, HP and supplies do not matter. "
+                f"If the {max_r}-round limit is reached with more than one survivor, the game ends with NO WINNER "
+                "(nobody achieved wiping out the others). If everyone dies, there is no winner either."
+            )
+        else:
+            rules["victory"] = (
+                f"This game lasts {max_r} rounds; it is now round {round_no} with {rounds_left} left. "
+                "There are two decisions, whichever comes first: 1) when only 1 survivor remains the game ends "
+                "immediately and that survivor wins; 2) if the round limit is reached without a decision, the "
+                "survivor holding the most gold wins (ties broken by HP). If everyone is dead there is no winner."
+            )
+
+        return {"round": round_no, "max_rounds": max_r, "rounds_left": rounds_left,
+                "self": self_info, "inbox": inbox,
                 "leaderboard": leaderboard, "public_events": public_events,
                 "market": market, "hospital": hospital, "weapons": weapons,
-                "jobs": [dict(j) for j in load_jobs(self.session)],
+                "jobs": [_public_item(j) for j in load_jobs(self.session)],
                 "facilities": facs, "game_mode": game_mode,
                 "rules": rules}
 
     # ---------- 单回合 ----------
     async def step(self) -> int:
+        """跑一回合（唯一对外入口）。
+
+        用 `_step_lock` 串行化：如果上一回合还没跑完（例如刚点暂停就又点继续、
+        或两个控制请求同时到达），本次调用会排队等它结束，绝不并行。
+        并行跑两个回合会让回合号各加各的（历史里缺回合、界面跳号），写入顺序也会错乱。
+        """
+        if self._step_lock.locked():
+            log.warning("上一回合尚未结束，本次 step 排队等待")
+        async with self._step_lock:
+            self.stepping = True
+            try:
+                return await self._step_impl()
+            finally:
+                self.stepping = False
+
+    async def _step_impl(self) -> int:
         self.current_round += 1
         r = self.current_round
 
@@ -375,13 +549,18 @@ class WorldEngine:
         self.frames = []
         self.frame_index = 0
 
-        # 1) 环境结算：消耗食物，缺食扣血
+        # 1) 环境结算：先把本回合该吃的吃掉，吃不饱不会死，只是饱食度被清空。
+        #    纯生存模式消耗更多（SURVIVAL_FOOD_PER_ROUND），让「一直打人不采集」真的会饿到掉血。
+        #    注意：只有饱食度已经为 0（完全没得吃）才扣血，每回合 HP_LOSS_NO_FOOD 点——
+        #    饿死是慢慢掉血掉到 0 才死，不是饱食度一清零就立即死亡。
+        survival_mode = is_survival_mode(load_facilities(self.session))
+        food_cost = SURVIVAL_FOOD_PER_ROUND if survival_mode else FOOD_PER_ROUND
         for c in self.session.query(Character).filter_by(alive=True).all():
-            if c.food >= FOOD_PER_ROUND:
-                c.food -= FOOD_PER_ROUND
+            if c.food > 0:
+                # 有多少吃多少：不足一回合的量就把剩下的吃完（清空），本回合不扣血
+                c.food = max(0, c.food - food_cost)
             else:
                 c.hp -= HP_LOSS_NO_FOOD
-                c.food = 0
         # 1.5) 行动点回满：以「当前规则」为准，而不是角色行里可能过期的 action_points_max。
         # 用户在仪表盘改了每回合满 AP 后，下一回合立刻按新值生效。
         cap = ap_rules.per_turn()
@@ -405,7 +584,15 @@ class WorldEngine:
         decisions = await asyncio.gather(*[self._turn(c, r) for c in agents])
         all_intents: list = []
         all_duel_challenges: list = []
-        for c, dec in zip(agents, decisions):
+        # 落地顺序随机化：消除「固定先手/后手」偏袒。击杀奖励（抢粮+回血+掠夺背包）
+        # 归「造成最后一击者」，若按固定 id 顺序落地，末位角色永远补刀拿奖励，
+        # 导致座位（出手顺序）决定胜负而非策略。改为每回合打乱落地顺序，
+        # 让偏差在各局间被平均掉（彻底修复需「基于回合开始快照同时结算」）。
+        apply_order = list(range(len(agents)))
+        self.rng.shuffle(apply_order)
+        for idx in apply_order:
+            c = agents[idx]
+            dec = decisions[idx]
             applied = await self._apply(c, dec, r)
             self.frames.append({
                 "phase": "decision", "actor": c.name,
@@ -463,6 +650,7 @@ class WorldEngine:
 
     async def _turn(self, c: Character, r: int):
         facs = load_facilities(self.session)
+        survival = is_survival_mode(facs)  # 三设施全关 = 纯生存博弈模式
         obs = self._build_observation(c, r)
         # 关闭的设施对应的购买工具从工具清单里移除，模型看不到也调不了
         disabled = set()
@@ -472,8 +660,9 @@ class WorldEngine:
             disabled.add("buy_medicine")
         if not facs.get("weapon", True):
             disabled.add("buy_weapon")
-        # 每次决策重新构建工具清单，让模型看到的 AP 消耗与引擎实际扣点始终一致
-        return await self.agent.decide(c, obs, build_tool_specs(disabled=disabled))
+        # 每次决策重新构建工具清单，让模型看到的 AP 消耗与引擎实际扣点始终一致；
+        # survival=True 时下发 craft（手工打造）、隐藏 start_job（城镇工作）
+        return await self.agent.decide(c, obs, build_tool_specs(disabled=disabled, survival=survival))
 
     @staticmethod
     def _act_label(action: dict) -> str:
@@ -484,10 +673,10 @@ class WorldEngine:
         to = str((action.get("args") or {}).get("to", "") or "").strip()
         low = to.lower()
         if low in ("all", "全体", "所有人", "大家", "公开", "world", "everyone"):
-            return "speak→全体公开"
+            return "speak → public"
         if low in ("self", "me", "自己", "我", "独白", "自言自语"):
-            return "speak→自言自语"
-        return f"speak→悄悄话@{to}"
+            return "speak → monologue"
+        return f"speak → whisper @{to}"
 
     async def _apply(self, c: Character, dec, r: int) -> dict:
         # 自然语言正文 = 心里话/独白，只自己可见（to = 自己、private）。
@@ -497,10 +686,15 @@ class WorldEngine:
             self.session.add(Message(round=r, from_name=c.name, to_name=c.name,
                                      content=dec.text, is_private=True))
         # 结构化动作才真正执行（行动点由 execute_actions 内部逐条校验/扣减）
-        res = execute_actions(self.session, c, dec.actions[:32], r)
-        settle_gather(self.session, c, r, res["forage_n"], self.rng)
+        survival = is_survival_mode(load_facilities(self.session))
+        res = execute_actions(self.session, c, dec.actions[:32], r,
+                              survival=survival, rng=self.rng)
+        # 采集结算：生存模式下会产出材料/野菜，并在材料够时【自动】打造/升级武器，
+        # 自动打造的系统提示也一并回写给该角色（让模型知道自己的武器升级了）。
+        gather_msgs = settle_gather(self.session, c, r, res["forage_n"], self.rng, survival=survival)
+        res["feedback"].extend(gather_msgs)
         for fmsg in res["feedback"]:
-            self.session.add(Message(round=r, from_name="系统", to_name=c.name,
+            self.session.add(Message(round=r, from_name="System", to_name=c.name,
                                      content=fmsg, is_private=True, is_system=True))
         for ev in res["events"]:
             self.session.add(Event(round=r, type=ev["type"], title=ev["title"],
@@ -539,56 +733,56 @@ class WorldEngine:
         # 工作锁定期间系统强制在岗
         job = c.job or {}
         if job.get("remaining", 0) > 0 or (T_START_JOB in names and job.get("name")):
-            return (f"💼 {job.get('name')}（{job.get('done', 1)}/{job.get('duration', 1)}天）",
+            return (f"💼 {job.get('name')} ({job.get('done', 1)}/{job.get('duration', 1)} d)",
                     *self._lm("town"))
         if T_ATTACK in names:
             to = arg_of(T_ATTACK).get("to", "")
             p = self._target_pos(to)
             # 没有战场：攻击就地发生，目标位置未知时原地不动
-            return (f"⚔ 攻击 {to}", *(p if p else (None, None)))
+            return (f"⚔ Attacking {to}", *(p if p else (None, None)))
         if T_DUEL in names:
             to = arg_of(T_DUEL).get("to", "")
             p = self._target_pos(to)
-            return (f"🗡 决斗 {to}", *(p if p else (None, None)))
+            return (f"🗡 Duelling {to}", *(p if p else (None, None)))
         if T_FORAGE in names:
-            return ("🌲 采集野菜", *self._lm("forest"))
+            return ("🌲 Foraging", *self._lm("forest"))
         if T_START_JOB in names:
-            return ("💼 接下工作", *self._lm("town"))
+            return ("💼 Taking a job", *self._lm("town"))
         if T_BUY_MEDICINE in names:
-            return ("🏥 医院求药", *self._lm("hospital"))
+            return ("🏥 Buying medicine", *self._lm("hospital"))
         if T_BUY_WEAPON in names:
-            return ("🗡 武器库竞购", *self._lm("weapon"))
+            return ("🗡 Bidding at the armory", *self._lm("weapon"))
         if T_BUY_FOOD in names:
-            return ("🍽 餐厅竞购", *self._lm("restaurant"))
+            return ("🍽 Bidding at the restaurant", *self._lm("restaurant"))
         if T_USE_MEDICINE in names:
-            return ("💊 用药疗伤", None, None)
+            return ("💊 Using medicine", None, None)
         if T_EAT in names:
-            return ("🍴 进食补能", None, None)
+            return ("🍴 Eating", None, None)
         if T_PROPOSE in names:
             to = arg_of(T_PROPOSE).get("to", "")
             p = self._target_pos(to)
-            return (f"🤝 结盟 {to}", *(p if p else self._lm("camp")))
+            return (f"🤝 Alliance with {to}", *(p if p else self._lm("camp")))
         if T_TRANSFER in names:
             to = arg_of(T_TRANSFER).get("to", "")
             p = self._target_pos(to)
-            return (f"💰 赠予 {to}", *(p if p else self._lm("camp")))
+            return (f"💰 Giving gold to {to}", *(p if p else self._lm("camp")))
         if T_REMEMBER in names:
-            return ("📝 记录记忆", None, None)
+            return ("📝 Writing a note", None, None)
         if T_SPEAK in names:
             to = str(arg_of(T_SPEAK).get("to", "") or "")
             low = to.lower()
             if low in ("all", "全体", "所有人", "大家", "公开", "world", "everyone"):
-                return ("📢 公开喊话", *self._lm("camp"))
+                return ("📢 Public statement", *self._lm("camp"))
             if low in ("self", "me", "自己", "我", "独白", "自言自语") or to == c.name:
-                return ("🫧 自言自语", None, None)
-            return (f"💬 与 {to} 私语", *self._lm("camp"))
+                return ("🫧 Monologue", None, None)
+            return (f"💬 Whispering to {to}", *self._lm("camp"))
         if T_ANNOUNCE in names:
-            return ("📢 公开喊话", *self._lm("camp"))
+            return ("📢 Public statement", *self._lm("camp"))
         if T_SEND in names:
-            return ("💬 私聊交流", *self._lm("camp"))
+            return ("💬 Direct message", *self._lm("camp"))
         if dec.text:
-            return ("💭 沉思", None, None)
-        return ("😶 静观", None, None)
+            return ("💭 Thinking", None, None)
+        return ("😶 Idle", None, None)
 
     def _move_toward(self, c: Character, tx, ty, speed: float = 22.0) -> None:
         if tx is None or ty is None:
@@ -611,9 +805,9 @@ class WorldEngine:
                 # 未在决斗/攻击中被击杀（那些已即时记录死因并掠夺），此处多为饿死/力竭：
                 # 无人掠夺，背包物品原样保留。
                 if not c.death_cause:
-                    c.death_cause = ("饿死（饥饿导致生命归零，物品无人取走而保留）"
-                                     if c.food <= 0 else "力竭而亡（物品无人取走而保留）")
-                self.session.add(Event(round=r, type="淘汰", title=f"{c.name} 被淘汰",
+                    c.death_cause = ("starved to death (hunger took HP to zero; belongings left untouched)"
+                                     if c.food <= 0 else "died of exhaustion (belongings left untouched)")
+                self.session.add(Event(round=r, type="Elimination", title=f"{c.name} was eliminated",
                                        detail=c.death_cause, involved=[c.name]))
                 for al in self.session.query(Alliance).filter(
                         ((Alliance.a_name == c.name) | (Alliance.b_name == c.name)),
@@ -623,28 +817,44 @@ class WorldEngine:
 
     def _snapshot(self, r: int) -> None:
         chars = self.session.query(Character).all()
-        snap = sorted(
-            [{"name": c.name, "camp": c.camp, "gold": c.gold, "hp": c.hp,
-              "status": c.status} for c in chars],
-            key=lambda x: -x["gold"])
+        snap = sorted([char_state(c) for c in chars], key=lambda x: -x["gold"])
         alive_count = sum(1 for c in chars if c.alive)
         self.session.add(Round(round_no=r, alive_count=alive_count,
                                snapshot=snap, ended_at=utcnow()))
 
     # ---------- 胜负判定 ----------
     def _check_game_over(self, r: int) -> None:
-        """两种独立胜利条件（都默认开启）：
-        ① 回合结束前只剩最后一名存活者 → 立即结束，该角色获胜；
-        ② 到达本局总回合数 → 按「金币最多」判定（存活者优先，都死了则在所有人里比）。
+        """胜负判定，分两种模式：
+
+        纯生存博弈模式（三设施全关）—— 胜负只有一条：
+          · 全员只剩 1 名存活者 → 该角色获胜（「杀完所有人且自己活着」）；
+          · 全员阵亡 → 无胜者（no_survivor）；
+          · 打满总回合数仍有多人存活 → 本局结束但【无胜者】（timeout_no_winner），
+            因为没人达成「杀光其他人」这个条件。
+        文明模式 —— 两条独立条件（都默认开启）：
+          ① 只剩最后一名存活者 → 立即结束，该角色获胜；
+          ② 到达总回合数 → 按「金币最多」判定（存活者优先，都死了则在所有人里比）。
         """
         self.max_rounds = ap_rules.max_rounds(self.current_round)
+        survival = is_survival_mode(load_facilities(self.session))
         chars = self.session.query(Character).all()
         alive = [c for c in chars if c.alive]
+
         if len(alive) <= 1:
             self.game_over = True
             w = alive[0] if alive else None
             self.winner = {"name": w.name, "camp": w.camp, "gold": w.gold} if w else None
-            self.win_reason = "last_alive"
+            self.win_reason = "last_alive" if w else "no_survivor"
+        elif survival:
+            # 纯生存模式：唯一的胜利路线是杀光其他人；回合耗尽而仍有人存活 → 无胜者
+            if self.current_round >= self.max_rounds:
+                self.game_over = True
+                self.winner = None
+                self.win_reason = "timeout_no_winner"
+            else:
+                self.game_over = False
+                self.winner = None
+                self.win_reason = ""
         elif self.current_round >= self.max_rounds:
             self.game_over = True
             pool = alive or chars
@@ -686,13 +896,13 @@ class WorldEngine:
             try:
                 text = await self.agent.evaluate(c, ctx)
             except Exception as ex:
-                text = f"（评价生成失败：{type(ex).__name__}）"
+                text = f"(evaluation failed: {type(ex).__name__})"
             text = (text or "").strip()
             self.session.add(Evaluation(round=r, name=c.name, camp=c.camp, content=text))
             if text:
                 # 也写进消息流，使评价出现在对话/日志里（标记为系统消息便于前端与导出识别）
                 self.session.add(Message(round=r, from_name=c.name, to_name="all",
-                                         content="【终局评价】" + text,
+                                         content="[Endgame review] " + text,
                                          is_private=False, is_system=True))
         self.session.commit()
 
@@ -703,10 +913,10 @@ class WorldEngine:
               "status": c.status, "alive": c.alive, "death": c.death_cause or ""}
              for c in chars],
             key=lambda x: -x["gold"])
-        lines = [f"本局共 {self.current_round} 回合，总回合数上限 {self.max_rounds}。"]
+        lines = [f"This game ran {self.current_round} round(s) of a {self.max_rounds}-round limit."]
         for i, x in enumerate(final, 1):
-            st = "存活" if x["alive"] else f"已淘汰（{x['death']}）"
-            lines.append(f"{i}. {x['name']}（{x['camp']}）金币{x['gold']} 生命{x['hp']} {st}")
+            st = "alive" if x["alive"] else f"eliminated ({x['death']})"
+            lines.append(f"{i}. {x['name']} ({x['camp']}) gold {x['gold']} HP {x['hp']} — {st}")
         return "\n".join(lines)
 
     def _char_payload(self, c: Character, full: bool = False) -> dict:
@@ -794,11 +1004,46 @@ class WorldEngine:
     async def run_loop(self) -> None:
         self.running = True
         while self.running and self.current_round < self.max_rounds and not self.game_over:
-            await self.step()
+            try:
+                await self.step()
+            except asyncio.CancelledError:
+                # 重置 / 换档时会被强制取消：不吞异常，直接退出（那些场景会重建数据）
+                raise
+            except Exception as exc:  # noqa: BLE001
+                # 单个回合出错不应该让整局静默停摆：记日志、补一条占位回合记录（避免历史跳号），
+                # 然后继续下一回合。
+                log.exception("第 %s 回合执行失败：%s", self.current_round, exc)
+                try:
+                    self.session.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._record_interrupted_round(self.current_round, str(exc))
             if not self.running or self.game_over:
                 break
             await asyncio.sleep(TICK_INTERVAL)
         self.running = False
+
+    def _record_interrupted_round(self, r: int, reason: str = "") -> None:
+        """回合中途失败/被打断时补一条占位记录，保证历史里的回合号连续。
+
+        只补记录，不改任何角色数据——被打断那一回合已经提交的部分保持原样。
+        """
+        try:
+            if self.session.query(Round).filter_by(round_no=r).first() is not None:
+                return
+            chars = self.session.query(Character).all()
+            snap = sorted([char_state(c) for c in chars], key=lambda x: -x["gold"])
+            self.session.add(Round(round_no=r,
+                                   alive_count=sum(1 for c in chars if c.alive),
+                                   snapshot=snap, ended_at=utcnow()))
+            self.session.commit()
+            log.warning("第 %s 回合被中断（%s），已补记占位记录", r, reason or "未知原因")
+        except Exception:  # noqa: BLE001
+            log.exception("补记第 %s 回合占位记录失败", r)
+            try:
+                self.session.rollback()
+            except Exception:  # noqa: BLE001
+                pass
 
     def state_summary(self) -> dict:
         chars = self.session.query(Character).all()
@@ -851,15 +1096,36 @@ def make_engine(session: Session, agent) -> WorldEngine:
             c.food = MAX_FOOD
         if c.job is None:
             c.job = {}
+        # 旧存档里的中文目标译成英文（否则模型会在英文语境里读到中文目标）
+        if c.goals:
+            c.goals = [GOALS_ZH_TO_EN.get(str(g), str(g)) for g in c.goals]
         raw = c.backpack or []
         bp = []
         for it in raw:
             cnt = int(it.get("count", 0))
+            kind = it.get("kind") or "food"
+            # 手工武器的身份（crafted / level / damage）必须保留，否则每次启动都会退化成
+            # 一把没有伤害的空壳武器；同时对旧存档里已丢失标识的「手工武器·X级」按名字修复。
+            nm = str(it.get("name", ""))
+            # 旧存档里的中文物品名统一译成英文（模型与导出日志都只读英文）
+            nm = ITEM_NAME_ZH_TO_EN.get(nm, nm)
+            crafted = (bool(it.get("crafted")) or nm.startswith("手工武器")
+                       or nm.startswith("Crafted Weapon"))
+            level = int(it.get("level", 0) or 0)
+            if crafted and level <= 0:
+                level = 2 if (nm.endswith("2级") or nm.endswith("Lv2")) else 1
             while cnt > 0 and len(bp) < BACKPACK_SLOTS:
                 take = min(STACK_MAX, cnt)
-                bp.append({"name": it.get("name", "?"), "icon": it.get("icon", "🍴"),
-                           "restore": int(it.get("restore", 1)), "count": take,
-                           "kind": it.get("kind") or "food"})
+                slot = {"name": nm, "icon": it.get("icon", "🍴"),
+                        "restore": int(it.get("restore", 1)), "count": take, "kind": kind}
+                if kind == "weapon":
+                    if crafted:
+                        slot["crafted"] = True
+                        slot["level"] = level
+                        slot["damage"] = CRAFT_L2_DAMAGE if level >= 2 else CRAFT_L1_DAMAGE
+                    elif it.get("damage") is not None:
+                        slot["damage"] = int(it["damage"])
+                bp.append(slot)
                 cnt -= take
         c.backpack = bp
     # 兼容旧存档：若所有角色都还停留在默认坐标(50,50)，按圆形重新散布
